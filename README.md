@@ -29,6 +29,16 @@ dettaglio del volo con tracking in tempo reale su mappa, l'aereo "in arrivo" che
 
 La chiave RapidAPI si inserisce in **Impostazioni** e resta salvata solo nel browser.
 
+### Risparmio unità AeroDataBox (v4.28, stato 2026-12-01)
+Il piano gratuito si esauriva in ~10 giorni. Ora:
+- tabellone AeroDataBox al massimo ogni 3 ore negli aeroporti con tabellone ufficiale (prima 30 min), 30 min negli altri (prima 15);
+- volo per numero: concluso 12 h, partenza oltre 6 h → 3 h, oltre 2 h → 45 min, poi 20 min (prima sempre 5 min);
+- voli di un aereo 60 min (giorni passati 24 h; prima 15 min); notifiche: 1 chiamata ogni 25 min, max 6 per volo (prima 8 min / 30);
+- tetto giornaliero nel Worker (20 unità/giorno o calcolato dalla quota RapidAPI), metà per gli aggiornamenti automatici;
+  oltre il tetto: tabelloni ufficiali, ultima copia salvata con la sua età, FlightAware solo per le pagine aperte da te;
+- tetto locale di 20 unità/giorno se l'app chiama AeroDataBox senza Worker; consumo visibile in Impostazioni.
+- Da fare dopo il deploy del Worker: controllare in Impostazioni che il consumo resti sotto il tetto e se RapidAPI comunica le unità rimaste.
+
 ## Avvio
 Sono file statici, senza build:
 

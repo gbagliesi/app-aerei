@@ -43,12 +43,24 @@ const listAge = new WeakMap();
 export const boardAge = {};
 export const adbAge = path => adbAt.get(path) || null;
 
-/** Chiamata AeroDataBox con cache persistente (ttlMs). */
-async function adbCached(path, ttlMs) {
-  const hit = await pgetA(path, ttlMs);
-  if (hit !== undefined) { adbAt.set(path, hit.t); return hit.v; }
+/** Chiamata AeroDataBox con cache persistente.
+ *  ttl: millisecondi, oppure funzione (dato in cache) → millisecondi, per decidere in base al contenuto
+ *  (es. volo già atterrato = non cambia più). opts.bg = aggiornamento automatico (meno priorità nel tetto giornaliero). */
+async function adbCached(path, ttl, opts = {}) {
+  const bg = opts.bg || bgDepth > 0;
+  const ttlOf = v => typeof ttl === 'function' ? ttl(v) : ttl;
+  // copia salvata fino a 3 giorni: se è ancora "fresca" per il suo contenuto la uso senza chiamare nessuno
+  const old = await pgetA(path, 3 * 86400e3);
+  if (old !== undefined && Date.now() - old.t < ttlOf(old.v)) { adbAt.set(path, old.t); return old.v; }
   const meta = {};
-  const v = await adb(path, undefined, false, ttlMs / 1000, meta);
+  let v;
+  try {
+    v = await adb(path, undefined, false, Math.max(60, ttlOf(old?.v) / 1000), meta, bg);
+  } catch (e) {
+    // tetto giornaliero raggiunto o AeroDataBox in errore: meglio la copia vecchia (l'età resta scritta accanto alla fonte)
+    if (old !== undefined && (e.budget || /esaurito|quota/i.test(e.message || ''))) { adbAt.set(path, old.t); return old.v; }
+    throw e;
+  }
   // meta.at: quando AeroDataBox è stato letto davvero (anche da un altro dispositivo, tramite la cache del Worker)
   const at = meta.at || Date.now();
   pput(path, v, at);
@@ -56,31 +68,79 @@ async function adbCached(path, ttlMs) {
   return v;
 }
 
+// Aggiornamenti automatici (timer, catena, stime in sottofondo): le chiamate fatte dentro bgRun hanno priorità bassa
+// nel tetto giornaliero (al massimo metà), il resto resta per le pagine che apri tu.
+let bgDepth = 0;
+export async function bgRun(fn) { bgDepth++; try { return await fn(); } finally { bgDepth--; } }
+
+// Quanto tenere un volo letto da AeroDataBox (dato grezzo): concluso = non cambia più; lontano = cambia poco.
+const ADB_DONE = ['Arrived', 'Canceled', 'CanceledUncertain', 'Diverted'];
+function flightTtl(data) {
+  if (data == null) return 2 * 3600e3;
+  const legs = Array.isArray(data) ? data : [];
+  if (legs.length && legs.every(l => ADB_DONE.includes(l.status))) return 12 * 3600e3;
+  const t = Math.min(...legs.map(l => Date.parse((l.departure?.revisedTime || l.departure?.scheduledTime)?.utc?.replace(' ', 'T') || '')).filter(x => !isNaN(x)));
+  if (!isFinite(t)) return 30 * 60e3;
+  const until = t - Date.now();
+  return until > 6 * 3600e3 ? 3 * 3600e3 : until > 2 * 3600e3 ? 45 * 60e3 : 20 * 60e3;
+}
+
+// ---------- tetto giornaliero (v4.28) ----------
+// Il tetto vero lo tiene il Worker (vale per tutti i dispositivi e per le notifiche, vedi worker/adbcache.js).
+// Se si chiama AeroDataBox direttamente (Worker assente o non raggiungibile) vale questo tetto locale, per dispositivo.
+const LKEY = 'aerei.adbLocal.v1', LOCAL_DAY = 20, BG_SHARE = 0.5;
+const adbUnits = path => /^\/flights\//.test(path) ? 2 : 1;
+const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Rome' });
+function localUse() {
+  try { const u = JSON.parse(localStorage.getItem(LKEY)); if (u?.day === today()) return u; } catch { /* niente */ }
+  return { day: today(), units: 0, calls: 0, refused: 0 };
+}
+function localSpend(path, bg) {
+  const u = localUse(), n = adbUnits(path);
+  const cap = bg ? Math.floor(LOCAL_DAY * BG_SHARE) : LOCAL_DAY;
+  const ok = u.units + n <= cap;
+  if (ok) { u.units += n; u.calls++; } else u.refused++;
+  try { localStorage.setItem(LKEY, JSON.stringify(u)); } catch { /* spazio pieno */ }
+  return ok;
+}
+const budgetErr = msg => Object.assign(new Error(msg || 'Tetto giornaliero AeroDataBox raggiunto: uso le altre fonti per non esaurire il piano mensile.'), { budget: true });
+
+/** Consumo AeroDataBox: { worker: dati del Worker (oggi, mese, tetto, quota RapidAPI) | null, local: chiamate dirette di questo dispositivo }. */
+export async function getAdbUsage() {
+  const base = (getSettings().workerUrl || '').trim().replace(/\/+$/, '');
+  let worker = null;
+  if (base) { try { const r = await fetch(`${base}/adb/usage`, { cache: 'no-store' }); if (r.ok) worker = await r.json(); } catch { /* Worker non raggiungibile */ } }
+  return { worker, local: { ...localUse(), cap: LOCAL_DAY } };
+}
+
 // Con il Worker impostato, le richieste ad AeroDataBox passano dalla sua cache condivisa (worker/adbcache.js):
 // telefono, computer e notifiche consumano le unità del piano una volta sola per la stessa richiesta.
-// Se il Worker non risponde (o non ha ancora /adb) chiamo AeroDataBox direttamente.
-async function adbFetch(path, apiKey, ttlS, meta) {
+// Se il Worker non risponde (o non ha ancora /adb) chiamo AeroDataBox direttamente (con il tetto locale).
+async function adbFetch(path, apiKey, ttlS, meta, bg) {
   const base = (getSettings().workerUrl || '').trim().replace(/\/+$/, '');
   if (base && ttlS) {
     try {
-      const r = await fetch(`${base}/adb?ttl=${Math.round(ttlS)}&path=${encodeURIComponent(path)}`, { headers: { 'X-ADB-Key': apiKey } });
+      const r = await fetch(`${base}/adb?ttl=${Math.round(ttlS)}${bg ? '&prio=bg' : ''}&path=${encodeURIComponent(path)}`, { headers: { 'X-ADB-Key': apiKey } });
+      // tetto del Worker raggiunto (e nessuna copia in cache): non scavalco il Worker chiamando AeroDataBox direttamente
+      if (r.status === 429 && r.headers.get('X-ADB-Budget')) { let m = ''; try { m = (await r.json()).message; } catch { /* */ } throw budgetErr(m); }
       // solo le risposte arrivate davvero da AeroDataBox hanno X-Fetched-At; le altre (Worker vecchio, errore del Worker) no
       const at = +r.headers.get('X-Fetched-At');
       if (at) { if (meta) meta.at = at; return r; }
-    } catch { /* Worker non raggiungibile: vado diretto */ }
+    } catch (e) { if (e.budget) throw e; /* Worker non raggiungibile: vado diretto */ }
   }
+  if (!localSpend(path, bg)) throw budgetErr();
   return fetch(`https://${ADB_HOST}${path}`, { headers: { 'X-RapidAPI-Key': apiKey, 'X-RapidAPI-Host': ADB_HOST } });
 }
 
-async function adb(path, key = getSettings().apiKey, force = false, ttlS = 0, meta = null) {
+async function adb(path, key = getSettings().apiKey, force = false, ttlS = 0, meta = null, bg = false) {
   const apiKey = (key || '').trim();
   if (!apiKey) throw new Error('Manca la chiave API AeroDataBox: aggiungila in Impostazioni.');
   const blk = !force && adbBlocked();
   if (blk) throw new Error(blk.msg);
   let res;
   try {
-    res = await adbFetch(path, apiKey, ttlS, meta);
-  } catch { throw new Error('Impossibile contattare AeroDataBox: controlla la connessione.'); }
+    res = await adbFetch(path, apiKey, ttlS, meta, bg);
+  } catch (e) { if (e.budget) throw e; throw new Error('Impossibile contattare AeroDataBox: controlla la connessione.'); }
   if (res.status === 204) return null;
   if (res.ok) return res.json();
   let msg = '';
@@ -353,7 +413,7 @@ export async function testWorker(url) {
 // ---------- API pubblica ----------
 
 /** Tabellone: { departures: [...], arrivals: [...] } da 2h fa a 10h avanti.
- *  AeroDataBox si aggiorna al massimo ogni 15 minuti (30 dove c'è il tabellone ufficiale); gate, orari e stato ufficiali ogni 90 secondi.
+ *  AeroDataBox si aggiorna al massimo ogni 30 minuti (3 ore dove c'è il tabellone ufficiale); gate, orari e stato ufficiali ogni 90 secondi.
  *  Se AeroDataBox non risponde (es. quota finita) e l'aeroporto ha il tabellone ufficiale, uso solo quello. */
 export async function getBoard(iata) {
   iata = iata.toUpperCase();
@@ -363,8 +423,9 @@ export async function getBoard(iata) {
   const adbPath = `/flights/airports/iata/${iata}?${q}`;
   try {
     base = await cached(`board:${iata}`, 60e3, async () => {
-      // con il tabellone ufficiale (orari, gate e stato ogni 90 s) AeroDataBox serve solo a completare: basta ogni 30 minuti
-      const data = await adbCached(adbPath, (OFFICIAL_AIRPORTS[iata] ? 30 : 15) * 60e3);
+      // con il tabellone ufficiale (orari, gate e stato ogni 90 s) AeroDataBox serve solo a completare (marche, aereo,
+      // codeshare): basta ogni 3 ore (v4.28, prima 30 min); senza tabellone ufficiale ogni 30 minuti (prima 15)
+      const data = await adbCached(adbPath, (OFFICIAL_AIRPORTS[iata] ? 180 : 30) * 60e3);
       const own = { iata, ...(airportByIata(iata) || {}) };
       return { departures: (data?.departures || []).map(f => normFlight(f, 'dep', own)), arrivals: (data?.arrivals || []).map(f => normFlight(f, 'arr', own)) };
     });
@@ -587,14 +648,15 @@ export async function getFlight(number, date, depHint) {
   try {
     const path = `/flights/number/${encodeURIComponent(number)}/${date}?withAircraftImage=false&withLocation=true`;
     const legs = await cached(`flight:${number}:${date}`, 60e3, async () => {
-      const data = await adbCached(path, 5 * 60e3);
+      const data = await adbCached(path, flightTtl);
       return enrichLegs((data || []).map(f => normFlight(f)));
     });
     legs.forEach(l => { l._adbAt = adbAge(path); });
     return legs;
   } catch (e) {
-    // AeroDataBox non disponibile: provo FlightAware, poi i tabelloni ufficiali
-    const fa = await faFlight(number, date).catch(() => null);
+    // AeroDataBox non disponibile: provo FlightAware (non per gli aggiornamenti automatici fermati dal tetto
+    // giornaliero, per non spostare il consumo sul credito FlightAware), poi i tabelloni ufficiali
+    const fa = e.budget && bgDepth > 0 ? null : await faFlight(number, date).catch(() => null);
     if (fa?.flights.length) {
       const legs = await enrichLegs(fa.flights).catch(() => fa.flights);
       legs.forEach(l => { l._degraded = e.message || String(e); });
@@ -642,7 +704,7 @@ export async function getFlightsByReg(reg, date) {
   return cached(`reg:${reg}:${date}`, 60e3, async () => {
     try {
       const path = `/flights/reg/${encodeURIComponent(reg)}/${date}?withAircraftImage=false&withLocation=true`;
-      const data = await adbCached(path, 15 * 60e3);
+      const data = await adbCached(path, () => date < isoDate(new Date()) ? 24 * 3600e3 : 60 * 60e3);
       const at = adbAge(path);
       return (data || []).map(f => ({ ...normFlight(f), _adbAt: at }));
     } catch (e) {

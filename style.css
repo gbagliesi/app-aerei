@@ -391,3 +391,7 @@ html.sidetabs .tabbar { scrollbar-width: thin; }
 .tabdrawer .dhint { color: var(--muted); font-size: .75rem; margin: .8rem .5rem 0; }
 html.drawlock, html.drawlock body { overflow: hidden; }
 .tabdrawer .tab.home .lbl { display: inline; }
+/* v4.28 consumo AeroDataBox */
+.warnmsg { background: #3a2a0f; color: #ffb547; border-radius: 10px; padding: .8rem 1rem; margin: .8rem 0; }
+.meter { height: 8px; background: rgba(255,255,255,.1); border-radius: 4px; overflow: hidden; margin: .3rem 0 .6rem; }
+.meter span { display: block; height: 100%; background: var(--green); }

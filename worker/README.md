@@ -33,11 +33,23 @@ Il Worker contiene anche un Durable Object `Watcher` (file [`notify.js`](notify.
 che conserva i voli scelti con 🔔 nell'app, li controlla ogni 2 minuti (da 4 ore prima della partenza, solo quando c'è qualcosa
 da seguire) e manda le notifiche Web Push al telefono o al computer, anche ad app chiusa.
 - Fonti: prima i tabelloni ufficiali di partenza e arrivo (letti dal Worker stesso con la cache di `/board`); AeroDataBox solo
-  per quello che i tabelloni non coprono, al massimo una chiamata ogni 8 minuti e 30 per volo. La chiave AeroDataBox è quella
+  per quello che i tabelloni non coprono, al massimo una chiamata ogni 25 minuti e 6 per volo (v4.28; prima 8 minuti e 30). La chiave AeroDataBox è quella
   mandata dall'app (se lo consenti) oppure il segreto facoltativo `ADB_KEY` del Worker.
 - Le chiavi VAPID per il Web Push le crea il Worker al primo uso e restano nel Durable Object: non serve configurare niente.
 - Si pubblica con il workflow **Deploy Worker** (usa `wrangler.toml`); a mano: `npx wrangler deploy --config worker/wrangler.toml --keep-vars`.
   Incollare il codice nella dashboard non basta più (servono `notify.js` e il Durable Object).
+
+## Risparmio AeroDataBox: cache condivisa e tetto giornaliero (v4.28)
+
+File [`adbcache.js`](adbcache.js). Tutte le richieste ad AeroDataBox dell'app e delle notifiche passano da `GET /adb`:
+- cache Cloudflare condivisa fra dispositivi; la copia resta 3 giorni e, se il tetto è raggiunto o AeroDataBox va in errore,
+  si risponde con quella (anche vecchia: l'app ne mostra l'età);
+- **tetto giornaliero** contato nel Durable Object: `ADB_UNITS_DAY` unità al giorno (variabile facoltativa, predefinito 20 ≈ 600 al mese).
+  Se RapidAPI manda le intestazioni `x-ratelimit-*-remaining/-reset`, il tetto diventa (rimaste + spese oggi) / giorni al rinnovo;
+- le richieste di sfondo (`prio=bg`: aggiornamenti automatici, catena, notifiche) usano al massimo metà del tetto;
+- oltre il tetto e senza copia in cache: `429` con `X-ADB-Budget: 1` (l'app allora non chiama AeroDataBox direttamente);
+- `GET /adb/usage`: consumo di oggi e del mese, tetto, quota RapidAPI. L'app lo mostra in Impostazioni → Consumo AeroDataBox.
+Unità stimate: 2 per `/flights/...` (tabelloni, voli), 1 per aeroporti/aerei.
 
 ## FlightAware AeroAPI (dalla v4.4)
 

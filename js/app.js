@@ -1,4 +1,4 @@
-import { getBoard, guessBoardRegs, getFlight, getInbound, getLivePosition, getAirportInfo, isoDate, testKey, getFlightsByReg, liveByReg, testWorker, officialByReg, getRegHistory, getTrace, hexOfReg, rememberFlightReg, OFFICIAL_AIRPORTS, OFFICIAL_SOURCES, officialInfo, boardAge, boardContext } from './api.js';
+import { getBoard, guessBoardRegs, getFlight, getInbound, getLivePosition, getAirportInfo, isoDate, testKey, getFlightsByReg, liveByReg, testWorker, officialByReg, getRegHistory, getTrace, hexOfReg, rememberFlightReg, OFFICIAL_AIRPORTS, OFFICIAL_SOURCES, officialInfo, boardAge, boardContext, bgRun, getAdbUsage } from './api.js';
 import { searchAirports, airportByIata, AIRPORTS, norm, airportSearchText } from './airports.js';
 import { getSettings, saveSettings, getFavorites, isFavorite, toggleFavorite, exportFavorites, importFavorites, reorderFavorites, favKey } from './store.js';
 import { greatCircle, distanceKm } from './demo.js';
@@ -96,13 +96,14 @@ const siteLink = (iata, dir) => {
 const srcTag = x => getSettings().provider !== 'aerodatabox' ? '' : x._officialOnly ? '<small class="src" title="Solo tabellone ufficiale">uff.</small>'
   : x._official ? '<small class="src" title="Tabellone ufficiale + AeroDataBox">uff. + ADB</small>' : '<small class="src" title="Solo AeroDataBox">ADB</small>';
 
-const APP_VERSION = '4.27.3 · la catena usa il volo precedente indicato dalla pagina di ciascun volo';
+const APP_VERSION = '4.28 · consumo AeroDataBox ridotto: cache lunghe, tetto giornaliero, contatore in Impostazioni';
 const $app = document.getElementById('app');
 let timers = [];
 let maps = [];
 const clearPage = () => { timers.forEach(clearInterval); timers = []; maps.forEach(m => m.remove()); maps = []; };
 // gli aggiornamenti automatici si fermano quando la scheda o l'app non sono in primo piano
-const every = (sec, fn) => timers.push(setInterval(() => { if (!document.hidden) fn(); }, sec * 1000));
+// aggiornamenti automatici: priorità bassa nel tetto giornaliero AeroDataBox (bgRun, v4.28)
+const every = (sec, fn) => timers.push(setInterval(() => { if (!document.hidden) bgRun(fn).catch(() => {}); }, sec * 1000));
 
 // ---------- utilità ----------
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -527,7 +528,7 @@ async function viewAirport(iata, dir = 'dep', onlyTo = null) {
       }
       const mine = data;
       // marche ipotizzate per le partenze senza aereo (in sottofondo, poi ridisegno il tabellone)
-      guessBoardRegs(iata, data).then(n => { if (n && data === mine && document.getElementById('board')) render(); }).catch(() => {});
+      bgRun(() => guessBoardRegs(iata, data)).then(n => { if (n && data === mine && document.getElementById('board')) render(); }).catch(() => {});
       const keep = document.getElementById('filter') === document.activeElement;
       render();
       if (keep) { const fi = document.getElementById('filter'); fi.focus(); fi.setSelectionRange(fi.value.length, fi.value.length); }
@@ -799,7 +800,7 @@ async function viewFlight(number, date, depHint) {
   };
   const runChain = async (force = false) => {
     if (!lastR || (chainDone && !force)) return;
-    const res = await loadChain(f, inbound, lastR, date);
+    const res = await bgRun(() => loadChain(f, inbound, lastR, date));
     chainDone = res?.done; chainAircraft(res?.chain);
   };
   const updateInbound = async () => {
@@ -1481,6 +1482,28 @@ function summary(legs) {
 }
 const AIR = ['Departed', 'EnRoute', 'Approaching'];
 
+// ---------- Consumo AeroDataBox (v4.28) ----------
+async function adbUsageCard() {
+  const box = document.getElementById('adbuse');
+  if (!box) return;
+  const { worker: w, local: l } = await getAdbUsage().catch(() => ({ worker: null, local: null }));
+  if (!document.body.contains(box)) return;
+  const rows = [];
+  if (w?.today) {
+    const pct = Math.min(100, Math.round(w.today.units / Math.max(1, w.cap) * 100));
+    rows.push(`<p>Oggi: <b>${w.today.units}</b> unità su <b>${w.cap}</b> (${w.today.calls} chiamate${w.today.bg ? `, di cui ${w.today.bg} unità per aggiornamenti automatici e notifiche` : ''}${w.today.refused ? `, ${w.today.refused} evitate per il tetto` : ''}).</p>
+      <div class="meter"><span style="width:${pct}%"></span></div>`);
+    rows.push(`<p class="hint">Questo mese: ${w.monthUnits || 0} unità. Aggiornamenti automatici e notifiche possono usare al massimo ${w.bgCap} unità al giorno; il resto resta per le pagine che apri.</p>`);
+    const q = w.quota;
+    if (q?.remaining != null) rows.push(`<p class="hint">RapidAPI: rimaste <b>${q.remaining}</b>${q.limit != null ? ` su ${q.limit}` : ''}${q.resetAt ? `, rinnovo il ${new Date(q.resetAt).toLocaleDateString('it-IT', { day: 'numeric', month: 'long' })}` : ''} (letto ${ago(q.at)}). Il tetto di oggi è calcolato perché bastino fino al rinnovo.</p>`);
+    else rows.push(`<p class="hint">Tetto fisso di ${w.dayDefault} unità al giorno (variabile ADB_UNITS_DAY del Worker): RapidAPI non ha ancora comunicato le unità rimaste.</p>`);
+    if (q?.exhausted && Date.now() - q.exhausted < 6 * 3600e3) rows.push('<p class="warnmsg">⚠ AeroDataBox ha risposto che la quota mensile è finita: per qualche ora uso solo tabelloni ufficiali, FlightAware e le copie in cache.</p>');
+  } else rows.push('<p class="hint">Il Worker non fornisce ancora il contatore (serve il deploy della versione 4.28).</p>');
+  if (l?.units) rows.push(`<p class="hint">Chiamate dirette da questo dispositivo (senza Worker) oggi: ${l.units} unità su ${l.cap}.</p>`);
+  rows.push('<p class="hint">Unità stimate: 2 per tabellone o volo, 1 per aeroporto. Quando il tetto è raggiunto l’app usa i tabelloni ufficiali, l’ultima copia salvata (con la sua età) e, solo per le pagine che apri, FlightAware.</p>');
+  box.innerHTML = `<span class="eyebrow">Consumo AeroDataBox</span>${rows.join('')}`;
+}
+
 // ---------- Impostazioni ----------
 function viewSettings() {
   const s = getSettings();
@@ -1497,10 +1520,11 @@ function viewSettings() {
       <p class="hint">Facoltativo. Con il Worker, per questi aeroporti gate, orari stimati e stato arrivano dal tabellone dell'aeroporto (per Milano, Ginevra, Zurigo e Francoforte anche le marche dell'aereo). Istruzioni: <a href="https://github.com/gbagliesi/app-aerei/blob/main/worker/README.md" target="_blank" rel="noopener">worker/README.md</a>. <button type="button" class="ghost" id="testw">Prova il Worker</button></p>
       <div id="testwres"></div>
       <label>Aggiornamento automatico tabelloni (secondi)<input name="refreshSec" type="number" min="30" max="600" value="${s.refreshSec}"></label>
-      <p class="hint">Ogni aggiornamento consuma una chiamata API: con il piano gratuito conviene 120–300 secondi.</p>
+      <p class="hint">Gli aggiornamenti rileggono i tabelloni ufficiali (gratis); AeroDataBox viene richiesto al massimo ogni 30 minuti per tabellone (3 ore dove c’è il tabellone ufficiale) e per i voli in base a quanto manca alla partenza.</p>
       <button>Salva</button> <button type="button" class="ghost" id="test">Prova la chiave</button> <span id="saved" class="sub"></span>
       <div id="testres"></div>
     </form>
+    <div class="card" id="adbuse"><span class="eyebrow">Consumo AeroDataBox</span><p class="hint">…</p></div>
     <div class="card" id="synccard"></div>
     <div class="card">
       <span class="eyebrow">Tracking in tempo reale</span>
@@ -1548,6 +1572,7 @@ function viewSettings() {
   };
   notifySettings();
   syncSettings();
+  adbUsageCard();
   document.getElementById('exp').onclick = () => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([exportFavorites()], { type: 'application/json' }));

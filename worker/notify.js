@@ -14,14 +14,15 @@
 // i tabelloni non coprono, con al massimo ADB_MAX chiamate per volo, per non consumare il piano mensile.
 
 const TICK_MS = 2 * 60e3;          // controllo ogni 2 minuti
-const ADB_EVERY_MS = 8 * 60e3;     // AeroDataBox al più ogni 8 minuti per volo...
-const ADB_MAX = 30;                // ...e al massimo 30 chiamate per volo (volo + volo precedente)
+const ADB_EVERY_MS = 25 * 60e3;    // AeroDataBox al più ogni 25 minuti per volo... (v4.28: prima 8)
+const ADB_MAX = 6;                 // ...e al massimo 6 chiamate per volo (volo + volo precedente; prima 30)
 const MAX_WATCHES = 80;            // voli seguiti in totale
 const PUSH_HOSTS = ['fcm.googleapis.com', 'updates.push.services.mozilla.com', 'push.services.mozilla.com', 'web.push.apple.com', 'notify.windows.com', 'push.apple.com'];
 export const EVENTS = ['inboundDep', 'inbound', 'gate', 'boarding', 'delay', 'departed', 'landed', 'belt', 'cancel'];
 const ADB_HOST = 'aerodatabox.p.rapidapi.com';
 // lettura diretta dei tabelloni, se manca il collegamento SELF al Worker stesso (impostata da worker.js)
 import { faMeter } from './aeroapi.js';
+import { adbMeter } from './adbcache.js';
 import { snapDo } from './snapshots.js';
 import { adsbDo, adsbAlarm } from './adsbwatch.js';
 import { syncDo } from './sync.js';
@@ -155,6 +156,7 @@ export class Watcher {
     const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
     try {
       if (url.pathname.startsWith('/fa/')) return json(await faMeter(this.storage, url, request));
+      if (url.pathname.startsWith('/adb/')) return json(await adbMeter(this.storage, url, request));
       if (url.pathname.startsWith('/snap/')) return json(await snapDo(this.storage, url, request));
       if (url.pathname.startsWith('/adsb/')) return json(await adsbDo(this, url, request));
       // sincronizzazione fra dispositivi e anelli condivisi (sync.js): istanze "acct:…", "syncpair", "links"
@@ -301,10 +303,11 @@ export class Watcher {
       // stessa cache AeroDataBox dell'app (adbcache.js): se l'app ha appena chiesto lo stesso volo non si consuma nulla
       const path = `/flights/number/${encodeURIComponent(number)}/${date}?withAircraftImage=false&withLocation=false`;
       const r = this.env.SELF
-        ? await this.env.SELF.fetch(`https://self/adb?ttl=${ADB_EVERY_MS / 1000 - 30}&path=${encodeURIComponent(path)}`, { headers: { 'X-ADB-Key': key }, signal: AbortSignal.timeout(20000) })
+        ? await this.env.SELF.fetch(`https://self/adb?prio=bg&ttl=${ADB_EVERY_MS / 1000 - 30}&path=${encodeURIComponent(path)}`, { headers: { 'X-ADB-Key': key }, signal: AbortSignal.timeout(20000) })
         : await fetch(`https://${ADB_HOST}${path}`, { headers: { 'X-RapidAPI-Key': key, 'X-RapidAPI-Host': ADB_HOST }, signal: AbortSignal.timeout(15000) });
       if (r.status === 204) return [];
-      if (!r.ok) { w.lastError = `AeroDataBox ${r.status}`; if (r.status === 429 || r.status === 403) w.adbCalls = ADB_MAX; return null; }
+      // 429 con X-ADB-Budget = tetto giornaliero del Worker: si riprova al giro successivo (non è la quota finita)
+      if (!r.ok) { w.lastError = `AeroDataBox ${r.status}`; if ((r.status === 429 && !r.headers.get('X-ADB-Budget')) || r.status === 403) w.adbCalls = ADB_MAX; else if (r.headers.get('X-ADB-Budget')) w.adbCalls--; return null; }
       return r.json();
     })().catch(() => null));
     return adbCache.get(k);
