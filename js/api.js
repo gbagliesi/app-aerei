@@ -335,6 +335,8 @@ function mergeOfficial(flights, official, sideKey, iata, used = null) {
     const o = pick(byNum.get(f.number), side.sched) || (f.codeshares || []).map(n => pick(byNum.get(n), side.sched)).find(Boolean);
     if (!o) continue;
     used?.add(o);
+    // orario programmato mancante (volo preso dal tabellone dell'altro aeroporto, che indica solo il suo lato)
+    if (!side.sched && o.schedDate) side.sched = localToTime(o.schedDate, tz);
     if (o.gate) side.gate = o.gate;
     if (o.checkin) side.checkIn = o.checkin;
     if (o.belt) side.belt = o.belt;
@@ -402,6 +404,19 @@ async function enrichLegs(legs) {
     await withOfficial(legs, iata, 'A', false);
   }
   return legs;
+}
+
+/** Aggiorna stato e orari di una tratta dai tabelloni ufficiali dei suoi due aeroporti (lettura dal Worker,
+ *  in cache 90 s: nessuna unità AeroDataBox). Serve al riquadro del volo precedente, preso spesso dal solo
+ *  tabellone arrivi (senza orario di partenza né stato finché non atterra): il tabellone partenze dell'altro
+ *  aeroporto dice quando è decollato. */
+export async function refreshLegOfficial(leg) {
+  if (!leg || isDemo() || !(getSettings().workerUrl || '').trim()) return leg;
+  await enrichLegs([leg]).catch(() => null);
+  const ended = ['Arrived', 'Canceled', 'Diverted'].includes(leg.status);
+  if (!ended && leg.arr?.actual && Date.parse(leg.arr.actual.utc) <= Date.now()) leg.status = 'Arrived';
+  else if (!ended && leg.dep?.actual && Date.parse(leg.dep.actual.utc) <= Date.now() && !AIRBORNE.includes(leg.status)) leg.status = 'Departed';
+  return leg;
 }
 
 /** Verifica il Worker con il tabellone partenze di Pisa. */

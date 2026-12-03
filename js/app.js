@@ -1,4 +1,4 @@
-import { getBoard, guessBoardRegs, getFlight, getInbound, getLivePosition, getAirportInfo, isoDate, testKey, getFlightsByReg, liveByReg, testWorker, officialByReg, getRegHistory, getTrace, hexOfReg, rememberFlightReg, OFFICIAL_AIRPORTS, OFFICIAL_SOURCES, officialInfo, boardAge, boardContext, bgRun, getAdbUsage } from './api.js';
+import { getBoard, guessBoardRegs, getFlight, getInbound, getLivePosition, getAirportInfo, isoDate, testKey, getFlightsByReg, liveByReg, testWorker, officialByReg, getRegHistory, getTrace, hexOfReg, rememberFlightReg, refreshLegOfficial, OFFICIAL_AIRPORTS, OFFICIAL_SOURCES, officialInfo, boardAge, boardContext, bgRun, getAdbUsage } from './api.js';
 import { searchAirports, airportByIata, AIRPORTS, norm, airportSearchText } from './airports.js';
 import { getSettings, saveSettings, getFavorites, isFavorite, toggleFavorite, exportFavorites, importFavorites, reorderFavorites, favKey } from './store.js';
 import { greatCircle, distanceKm } from './demo.js';
@@ -96,7 +96,7 @@ const siteLink = (iata, dir) => {
 const srcTag = x => getSettings().provider !== 'aerodatabox' ? '' : x._officialOnly ? '<small class="src" title="Solo tabellone ufficiale">uff.</small>'
   : x._official ? '<small class="src" title="Tabellone ufficiale + AeroDataBox">uff. + ADB</small>' : '<small class="src" title="Solo AeroDataBox">ADB</small>';
 
-const APP_VERSION = '4.28 · consumo AeroDataBox ridotto: cache lunghe, tetto giornaliero, contatore in Impostazioni';
+const APP_VERSION = '4.29 · il volo precedente si aggiorna dai tabelloni ufficiali (decollo, orari, stato)';
 const $app = document.getElementById('app');
 let timers = [];
 let maps = [];
@@ -758,7 +758,9 @@ async function viewFlight(number, date, depHint) {
   // ricalcolata ogni 5 minuti finché il volo non parte, così segue le informazioni nuove (aereo assegnato, ADS-B, ritardi)
   const hadReg = !!f.aircraft?.reg;
   const inbLayer = L.layerGroup().addTo(map);
-  let lastR = null, inbSig = null, chainDone = false;
+  let lastR = null, inbSig = null, legSig = null, chainDone = false;
+  // stato e orari del volo precedente: cambiano senza che cambi la stima (decollo, ritardo, atterraggio)
+  const legState = l => l ? `${l.status || ''}|${l.dep?.sched?.utc || ''}|${l.dep?.revised?.utc || ''}|${l.dep?.actual?.utc || ''}|${l.arr?.revised?.utc || ''}|${l.arr?.actual?.utc || ''}|${l.dep?.gate || ''}|${l.arr?.belt || ''}` : '';
   const renderInbound = async r => {
     let html = `<div class="card"><span class="eyebrow">Da dove arriva l'aereo</span><p class="hint">${esc(r.reason)}</p></div>`;
     try { inbLayer.clearLayers(); } catch { /* mappa chiusa */ }
@@ -805,14 +807,19 @@ async function viewFlight(number, date, depHint) {
   };
   const updateInbound = async () => {
     const r = await getInbound(f, 0, { noChain: true });
+    if (r.inbound) await refreshLegOfficial(r.inbound);
     const sig = `${r.inbound?.number || ''}|${r.method || ''}|${r.basis || ''}|${r.inbound?.aircraft?.reg || ''}|${f.aircraft?.reg || ''}|${r.p ?? ''}`;
     lastR = r; inbound = r.inbound; inboundGuess = r.method === 'guess';
     if (inbound && inboundGuess) guessed.add(inbound);
     rememberFlightReg(f, inbound, r);
     saveLink(f, r, linkRank(r, true), true);
-    if (sig === inbSig) return false;
+    const ls = legState(inbound);
+    if (sig === inbSig) {
+      if (ls !== legSig) { legSig = ls; await renderInbound(r); }
+      return false;
+    }
     const changed = inbSig != null;
-    inbSig = sig;
+    inbSig = sig; legSig = ls;
     refreshWatch(f, inbound, inboundGuess).catch(() => {});
     await renderInbound(r);
     return changed;
@@ -826,6 +833,16 @@ async function viewFlight(number, date, depHint) {
       const gone = ['Departed', 'EnRoute', 'Approaching', 'Arrived', 'Canceled', 'Diverted'].includes(f.status);
       const changed = !gone && await updateInbound();
       await runChain(changed);
+    } catch { /* riprova al giro successivo */ }
+  });
+  // tra un ricalcolo e l'altro: ogni 2 minuti stato e orari del volo precedente dai tabelloni ufficiali
+  // (solo Worker, nessuna unità AeroDataBox), finché non è atterrato
+  every(120, async () => {
+    if (!inbound || !lastR || ['Arrived', 'Canceled', 'Diverted'].includes(inbound.status)) return;
+    try {
+      await refreshLegOfficial(inbound);
+      const ls = legState(inbound);
+      if (ls !== legSig) { legSig = ls; await renderInbound(lastR); }
     } catch { /* riprova al giro successivo */ }
   });
 

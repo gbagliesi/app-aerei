@@ -29,6 +29,14 @@ dettaglio del volo con tracking in tempo reale su mappa, l'aereo "in arrivo" che
 
 La chiave RapidAPI si inserisce in **Impostazioni** e resta salvata solo nel browser.
 
+### Volo precedente aggiornato dai tabelloni ufficiali (v4.29, 2026-12-03)
+Il riquadro "Da dove arriva l'aereo" restava fermo allo stato del primo calcolo (es. FR6185 BRI→PSA "Previsto" e senza
+orario di partenza mentre era già decollato): il riquadro si ridisegnava solo se cambiava la stima, e la tratta veniva
+spesso dal solo tabellone arrivi di Pisa (che non indica né partenza né stato) o da AeroDataBox in cache 3 ore.
+Ora la tratta viene completata coi tabelloni ufficiali di entrambi gli aeroporti (`refreshLegOfficial` in js/api.js,
+via Worker, nessuna unità AeroDataBox) a ogni ricalcolo e ogni 2 minuti finché non atterra; il riquadro si ridisegna
+quando cambiano stato, orari, gate o nastro.
+
 ### Risparmio unità AeroDataBox (v4.28, stato 2026-12-01)
 Il piano gratuito si esauriva in ~10 giorni. Ora:
 - tabellone AeroDataBox al massimo ogni 3 ore negli aeroporti con tabellone ufficiale (prima 30 min), 30 min negli altri (prima 15);
