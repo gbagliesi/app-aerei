@@ -96,7 +96,7 @@ const siteLink = (iata, dir) => {
 const srcTag = x => getSettings().provider !== 'aerodatabox' ? '' : x._officialOnly ? '<small class="src" title="Solo tabellone ufficiale">uff.</small>'
   : x._official ? '<small class="src" title="Tabellone ufficiale + AeroDataBox">uff. + ADB</small>' : '<small class="src" title="Solo AeroDataBox">ADB</small>';
 
-const APP_VERSION = '4.29 · il volo precedente si aggiorna dai tabelloni ufficiali (decollo, orari, stato)';
+const APP_VERSION = '4.30 · con il tetto AeroDataBox raggiunto la pagina si vede lo stesso (tabelloni ufficiali, FlightAware, copie salvate)';
 const $app = document.getElementById('app');
 let timers = [];
 let maps = [];
@@ -176,6 +176,9 @@ function aircraftCard(ac, date, note = '', probable = false) {
     ${note ? `<p class="hint">${note}</p>` : ''}`;
 }
 const errorBox = e => `<div class="error">⚠️ ${esc(e.message || e)}</div>`;
+// v4.30: il tetto giornaliero di AeroDataBox non è un errore: piccolo avviso, non un riquadro rosso al posto della pagina
+const budgetNote = e => `<p class="hint budgetnote" title="${esc(e.message || e)}">ℹ️ Tetto giornaliero AeroDataBox raggiunto: uso tabelloni ufficiali, FlightAware, ADS-B e copie salvate.</p>`;
+const failBox = e => e?.budget ? budgetNote(e) : errorBox(e);
 // riquadro "Fonti" in fondo a ogni pagina
 const isDemo = () => getSettings().provider !== 'aerodatabox';
 const POS_SRC = 'posizione in tempo reale: AeroDataBox quando disponibile, altrimenti le reti ADS-B <b>adsb.lol</b> e <b>OpenSky Network</b> (la fonte usata è scritta sopra la mappa)';
@@ -507,7 +510,7 @@ async function viewAirport(iata, dir = 'dep', onlyTo = null) {
       <div id="board">${data ? boardTable(filtered, bdir, filter, bkey, emptyCtx, data.degraded) : '<div class="loading">Caricamento tabellone…</div>'}</div>
       ${data ? sources(list) : ''}`;
     bindStars($app, render);
-    document.getElementById('refresh').onclick = load;
+    document.getElementById('refresh').onclick = () => load(true);
     const board = document.getElementById('board');
     board.onclick = e => {
       if (e.target.closest('[data-showearlier]') && emptyCtx) { board.innerHTML = boardTable(emptyCtx.earlier.slice(-6), bdir, '', ''); return; }
@@ -516,9 +519,9 @@ async function viewAirport(iata, dir = 'dep', onlyTo = null) {
     const fi = document.getElementById('filter');
     if (fi) fi.oninput = () => { filter = fi.value; board.innerHTML = boardTable(filtered, bdir, filter, bkey, emptyCtx, data?.degraded); };
   };
-  const load = async () => {
+  const load = async (fg = false) => {
     try {
-      data = await getBoard(iata);
+      data = await getBoard(iata, { fg });
       // finestra vuota: ultimi e prossimi voli dal tabellone ufficiale completo (per la tratta, solo quella destinazione)
       const shown = dir === 'dep' || isRoute ? data.departures : data.arrivals;
       emptyCtx = null;
@@ -543,11 +546,11 @@ async function viewAirport(iata, dir = 'dep', onlyTo = null) {
       // aggiornamento fallito: se ho già un tabellone lo lascio e lo segnalo, altrimenti mostro l'errore
       const u = document.getElementById('updated');
       if (data?.departures?.length || data?.arrivals?.length) { updatedHtml = `${updatedHtml ? `${updatedHtml} · ` : ''}nuovo controllo non riuscito, riprovo`; if (u) { u.innerHTML = updatedHtml; u.title = e.message || String(e); } }
-      else document.getElementById('board').innerHTML = errorBox(e);
+      else document.getElementById('board').innerHTML = failBox(e);
     }
   };
   render();
-  await load();
+  await load(true);
   every(getSettings().refreshSec, load);
 }
 
@@ -703,7 +706,18 @@ function bindBell(f, getInb) {
 async function viewFlight(number, date, depHint) {
   $app.innerHTML = `<div class="loading">Cerco il volo ${esc(number)}…</div>`;
   let legs;
-  try { legs = await getFlight(number, date, depHint); } catch (e) { $app.innerHTML = errorBox(e); return; }
+  try { legs = await getFlight(number, date, depHint, { fg: true }); } catch (e) {
+    if (!e.budget) { $app.innerHTML = errorBox(e); return; }
+    // tetto AeroDataBox e nessuna altra fonte ha il volo: pagina comunque utilizzabile, con le strade alternative
+    const ap = depHint && airportByIata(depHint);
+    $app.innerHTML = `<div class="pagehead"><div><h1>${esc(number)}</h1><p class="sub">${esc(new Date(`${date}T12:00:00`).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' }))}</p></div></div>
+      ${budgetNote(e)}
+      <div class="card"><p>Non ho trovato questo volo nelle fonti gratuite (tabelloni ufficiali e FlightAware). Puoi:</p><ul>
+        ${depHint ? `<li><a href="#/airport/${esc(depHint)}/dep">aprire il tabellone partenze di ${esc(ap?.name || depHint)}</a> e cercare il volo lì</li>` : ''}
+        <li><a href="https://www.flightaware.com/live/flight/${encodeURIComponent(number)}" target="_blank" rel="noopener">vederlo su flightaware.com</a></li>
+        <li>riprovare domani, quando il tetto giornaliero si azzera</li></ul></div>`;
+    return;
+  }
   if (!legs.length) { $app.innerHTML = `<div class="error">Nessun volo ${esc(number)} trovato il ${esc(date)}.</div><p><a href="#/">← Torna ai preferiti</a></p>`; return; }
   let f = legs.find(l => l.dep?.iata === depHint) || legs[0];
   document.title = `${f.number} ${f.dep?.iata || ''}→${f.arr?.iata || ''} · Voli`;
@@ -1279,7 +1293,7 @@ async function viewAircraft(reg, date, apHint) {
   const recent = Date.now() - new Date(`${date}T00:00:00`).getTime() < 36 * 3600e3 && new Date(`${date}T00:00:00`).getTime() <= Date.now();
   $app.innerHTML = `<div class="loading">Cerco i voli di ${esc(reg)}…</div>`;
   let list, adsb = null, adbErr = null, off = { legs: [], boards: [] }, trace = null, hex = null;
-  [list, adsb] = await Promise.all([getFlightsByReg(reg, date).catch(e => { adbErr = e; return []; }), isToday ? liveByReg(reg) : null]);
+  [list, adsb] = await Promise.all([getFlightsByReg(reg, date, { fg: true }).catch(e => { adbErr = e; return []; }), isToday ? liveByReg(reg) : null]);
   const guess = new Map(); // tratta → aeroporti ricavati dalla traccia ADS-B
   const build = () => {
     let legs = cleanLegs(mergeOfficialLegs(list, off.legs));
@@ -1306,7 +1320,7 @@ async function viewAircraft(reg, date, apHint) {
   let legs = build();
   const model = () => [...list, ...off.legs].find(f => f.aircraft?.model)?.aircraft.model || adsb?.model || '';
   const boardHtml = () => legs.length ? `<div class="board"><div class="row head rot"><span>Partenza</span><span>Volo</span><span>Tratta</span><span>Arrivo</span><span>Stato</span></div>${rotRows(legs)}</div>`
-    : adbErr ? errorBox(adbErr) + '<p class="hint" id="rothint">Cerco l’aereo nei tabelloni ufficiali…</p>'
+    : adbErr ? failBox(adbErr) + '<p class="hint" id="rothint">Cerco l’aereo nei tabelloni ufficiali…</p>'
     : `<p class="hint">Nessun volo trovato per ${esc(reg)} in questa data. Controlla le marche (es. EI-DCL) o prova il giorno prima/dopo.</p>`;
   const sources = () => pageSources(isDemo() ? [DEMO_SRC, MAP_SRC] : [
     adbErr ? `voli dell’aereo: ⚠ <b>AeroDataBox</b> non disponibile ora (${esc(adbErr.message || adbErr)})` : 'voli dell’aereo: <b>AeroDataBox</b>, che conosce una tratta solo quando la compagnia ha assegnato l’aereo (per le low cost le tratte future spesso mancano); “dedotto” = stato corretto dall’app perché una tratta successiva è già partita',

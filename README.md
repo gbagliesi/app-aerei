@@ -29,6 +29,21 @@ dettaglio del volo con tracking in tempo reale su mappa, l'aereo "in arrivo" che
 
 La chiave RapidAPI si inserisce in **Impostazioni** e resta salvata solo nel browser.
 
+### L'app funziona anche col tetto AeroDataBox raggiunto (v4.30, 2026-12-07)
+Problema: col tetto giornaliero raggiunto la pagina di un volo mostrava solo il riquadro rosso "Tetto giornaliero
+AeroDataBox raggiunto (13/6 unità … aggiornamenti automatici)" e nient'altro. Causa: il contatore `bgDepth` è globale,
+quindi se mentre apri una pagina gira un aggiornamento automatico (timer, catena, marche ipotizzate) anche la tua
+pagina veniva contata come "sfondo" (tetto al 50%) e FlightAware veniva saltato.
+- Le pagine aperte da te (volo, tabellone, aereo; anche il tasto ↻) passano `{ fg: true }` a `getFlight`,
+  `getBoard`, `getFlightsByReg` → mai "sfondo", FlightAware sempre provato come riserva.
+- Volo dai tabelloni ufficiali: trovato anche con altra sigla (codeshare, ICAO→IATA, easyJet U2 = DS = EC:
+  `numberAliases` in js/api.js).
+- Il tetto non è più un errore: piccolo avviso (`budgetNote`/`failBox` in js/app.js); se nessuna fonte ha il volo,
+  la pagina propone il tabellone di partenza e flightaware.com.
+- Tetto per le pagine aperte da te: resta il tetto pieno del Worker (lo sfondo ha il 50%); nessuna modifica al Worker,
+  nessun deploy necessario.
+- Test: Playwright con Worker finto (ADB 429 budget; con e senza FlightAware).
+
 ### Volo precedente aggiornato dai tabelloni ufficiali (v4.29, 2026-12-03)
 Il riquadro "Da dove arriva l'aereo" restava fermo allo stato del primo calcolo (es. FR6185 BRI→PSA "Previsto" e senza
 orario di partenza mentre era già decollato): il riquadro si ridisegnava solo se cambiava la stima, e la tratta veniva

@@ -47,7 +47,9 @@ export const adbAge = path => adbAt.get(path) || null;
  *  ttl: millisecondi, oppure funzione (dato in cache) → millisecondi, per decidere in base al contenuto
  *  (es. volo già atterrato = non cambia più). opts.bg = aggiornamento automatico (meno priorità nel tetto giornaliero). */
 async function adbCached(path, ttl, opts = {}) {
-  const bg = opts.bg || bgDepth > 0;
+  // opts.fg = pagina aperta da te: mai "sfondo", anche se nel frattempo gira un aggiornamento automatico (v4.30:
+  // prima bgDepth, globale, faceva contare come sfondo anche le pagine aperte mentre girava un timer → tetto al 50%)
+  const bg = !opts.fg && (opts.bg || bgDepth > 0);
   const ttlOf = v => typeof ttl === 'function' ? ttl(v) : ttl;
   // copia salvata fino a 3 giorni: se è ancora "fresca" per il suo contenuto la uso senza chiamare nessuno
   const old = await pgetA(path, 3 * 86400e3);
@@ -430,7 +432,7 @@ export async function testWorker(url) {
 /** Tabellone: { departures: [...], arrivals: [...] } da 2h fa a 10h avanti.
  *  AeroDataBox si aggiorna al massimo ogni 30 minuti (3 ore dove c'è il tabellone ufficiale); gate, orari e stato ufficiali ogni 90 secondi.
  *  Se AeroDataBox non risponde (es. quota finita) e l'aeroporto ha il tabellone ufficiale, uso solo quello. */
-export async function getBoard(iata) {
+export async function getBoard(iata, opts = {}) {
   iata = iata.toUpperCase();
   if (isDemo()) { const b = await demo.board(iata); return { departures: mergeCodeshares(b.departures, 'dep'), arrivals: mergeCodeshares(b.arrivals, 'arr') }; }
   let base, degraded = null;
@@ -440,7 +442,7 @@ export async function getBoard(iata) {
     base = await cached(`board:${iata}`, 60e3, async () => {
       // con il tabellone ufficiale (orari, gate e stato ogni 90 s) AeroDataBox serve solo a completare (marche, aereo,
       // codeshare): basta ogni 3 ore (v4.28, prima 30 min); senza tabellone ufficiale ogni 30 minuti (prima 15)
-      const data = await adbCached(adbPath, (OFFICIAL_AIRPORTS[iata] ? 180 : 30) * 60e3);
+      const data = await adbCached(adbPath, (OFFICIAL_AIRPORTS[iata] ? 180 : 30) * 60e3, { fg: opts.fg });
       const own = { iata, ...(airportByIata(iata) || {}) };
       return { departures: (data?.departures || []).map(f => normFlight(f, 'dep', own)), arrivals: (data?.arrivals || []).map(f => normFlight(f, 'arr', own)) };
     });
@@ -657,13 +659,13 @@ export async function getRegHistory(reg, days = 7) {
 }
 
 /** Tutte le tratte di un volo in una data (YYYY-MM-DD). */
-export async function getFlight(number, date, depHint) {
+export async function getFlight(number, date, depHint, opts = {}) {
   number = number.toUpperCase().replace(/\s+/g, '');
   if (isDemo()) return demo.flight(number, date);
   try {
     const path = `/flights/number/${encodeURIComponent(number)}/${date}?withAircraftImage=false&withLocation=true`;
     const legs = await cached(`flight:${number}:${date}`, 60e3, async () => {
-      const data = await adbCached(path, flightTtl);
+      const data = await adbCached(path, flightTtl, { fg: opts.fg });
       return enrichLegs((data || []).map(f => normFlight(f)));
     });
     legs.forEach(l => { l._adbAt = adbAge(path); });
@@ -671,17 +673,31 @@ export async function getFlight(number, date, depHint) {
   } catch (e) {
     // AeroDataBox non disponibile: provo FlightAware (non per gli aggiornamenti automatici fermati dal tetto
     // giornaliero, per non spostare il consumo sul credito FlightAware), poi i tabelloni ufficiali
-    const fa = e.budget && bgDepth > 0 ? null : await faFlight(number, date).catch(() => null);
+    const fa = e.budget && !opts.fg && bgDepth > 0 ? null : await faFlight(number, date).catch(() => null);
     if (fa?.flights.length) {
       const legs = await enrichLegs(fa.flights).catch(() => fa.flights);
       legs.forEach(l => { l._degraded = e.message || String(e); });
       return legs;
     }
+    // (una copia vecchia fino a 3 giorni, se c'era, l'ha già data adbCached)
     const legs = await officialFlight(number, date, depHint).catch(() => []);
     if (!legs.length) throw e;
     legs.forEach(l => { l._degraded = e.message || String(e); });
     return legs;
   }
+}
+
+// Sigle equivalenti di un numero di volo: ICAO → IATA per le compagnie più comuni, e il gruppo easyJet
+// (U2 / DS easyJet Switzerland / EC easyJet Europe usano gli stessi numeri: U21570 = DS1570 = EZS1570).
+const ICAO_IATA = { EZY: 'U2', EZS: 'DS', EJU: 'EC', RYR: 'FR', RUK: 'RK', WZZ: 'W6', WMT: 'W4', DLH: 'LH', ITY: 'AZ', BAW: 'BA', AFR: 'AF', KLM: 'KL', SWR: 'LX', VLG: 'VY', EWG: 'EW', TRA: 'HV', NAX: 'DY', NOZ: 'DY', AUA: 'OS', BEL: 'SN', IBE: 'IB', TAP: 'TP', SAS: 'SK', THY: 'TK', PGT: 'PC', AEE: 'A3', VOE: 'V7', ENT: 'E4' };
+const SAME_NUMBERS = [['U2', 'DS', 'EC']];
+export function numberAliases(n) {
+  n = String(n || '').toUpperCase().replace(/\s+/g, '');
+  const m = /^([A-Z]{3}|[A-Z0-9]{2})(\d+[A-Z]?)$/.exec(n);
+  if (!m) return [n];
+  const code = m[1].length === 3 ? ICAO_IATA[m[1]] || m[1] : m[1], digits = m[2].replace(/^0+(?=\d)/, '');
+  const group = SAME_NUMBERS.find(g => g.includes(code)) || [code];
+  return [...new Set([n, ...group.map(c => c + digits)])];
 }
 
 /** Ricostruisce un volo dai tabelloni ufficiali (partenza e, se c'è, arrivo). */
@@ -690,15 +706,18 @@ async function officialFlight(number, date, depHint) {
   const codes = Object.keys(OFFICIAL_AIRPORTS);
   const depCodes = depHint && OFFICIAL_AIRPORTS[depHint] ? [depHint] : codes;
   const sameDay = f => (f.dep.sched || f.arr.sched)?.local?.slice(0, 10) === date;
+  // v4.30: il tabellone può avere il volo con un'altra sigla (codeshare, ICAO invece di IATA, easyJet U2/DS/EC)
+  const nums = numberAliases(number);
+  const isIt = f => [f.number, ...(f._mkt || []), ...(f.codeshares || []), f._opBy].some(n => n && numberAliases(n).some(x => nums.includes(x)));
   let leg = null;
   for (const c of depCodes) {
-    leg = (await officialOnly(c, 'D', false)).find(f => f.number === number && sameDay(f));
+    leg = (await officialOnly(c, 'D', false)).find(f => isIt(f) && sameDay(f));
     if (leg) break;
   }
   // arrivo: completo con il tabellone arrivi ufficiale della destinazione, se disponibile
   const arrCodes = leg ? (OFFICIAL_AIRPORTS[leg.arr.iata] ? [leg.arr.iata] : []) : codes;
   for (const c of arrCodes) {
-    const a = (await officialOnly(c, 'A', false)).find(f => f.number === number && (!leg || f.dep.iata === leg.dep.iata));
+    const a = (await officialOnly(c, 'A', false)).find(f => isIt(f) && (!leg || !f.dep.iata || f.dep.iata === leg.dep.iata));
     if (!a) continue;
     if (leg) leg.arr = { ...leg.arr, ...a.arr };
     else if (sameDay(a)) leg = a;
@@ -714,12 +733,12 @@ async function officialFlight(number, date, depHint) {
 
 
 /** Voli effettuati da un aeromobile (marche) in una data. */
-export async function getFlightsByReg(reg, date) {
+export async function getFlightsByReg(reg, date, opts = {}) {
   if (isDemo()) return demo.byReg(reg, date);
   return cached(`reg:${reg}:${date}`, 60e3, async () => {
     try {
       const path = `/flights/reg/${encodeURIComponent(reg)}/${date}?withAircraftImage=false&withLocation=true`;
-      const data = await adbCached(path, () => date < isoDate(new Date()) ? 24 * 3600e3 : 60 * 60e3);
+      const data = await adbCached(path, () => date < isoDate(new Date()) ? 24 * 3600e3 : 60 * 60e3, { fg: opts.fg });
       const at = adbAge(path);
       return (data || []).map(f => ({ ...normFlight(f), _adbAt: at }));
     } catch (e) {
