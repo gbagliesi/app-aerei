@@ -157,6 +157,10 @@ dd.big { font-size: 1.3rem; color: var(--amber); line-height: 1.1; }
 .board .row span small[title] { display: block; color: var(--muted); font-size: .7rem; }
 .card.predict { border-color: #6b4a12; background: linear-gradient(180deg, #2a1f0a, var(--panel)); }
 .card.predict p { margin: .4rem 0; }
+.card.refund { border-color: #1f5a45; background: linear-gradient(180deg, #0c2a20, var(--panel)); }
+.card.refund p { margin: .4rem 0; } .card.refund .amount { color: var(--green); }
+.card.refund ul { margin: .4rem 0; padding-left: 1.1rem; }
+.src.refundtag, .board .row span small.refundtag { color: var(--green); font-weight: 600; }
 .hint.official { color: var(--green); margin: -.3rem 0 .6rem; }
 .board .dest { min-width: 0; }
 .board .csbtn { font: inherit; font-size: .72rem; color: #8fb8ff; background: rgba(77,163,255,.12); border: 1px solid rgba(77,163,255,.35); border-radius: 999px; padding: 0 .45rem; margin-left: .3rem; cursor: pointer; line-height: 1.4; }

@@ -29,6 +29,16 @@ dettaglio del volo con tracking in tempo reale su mappa, l'aereo "in arrivo" che
 
 La chiave RapidAPI si inserisce in **Impostazioni** e resta salvata solo nel browser.
 
+### Avviso "possibile rimborso" (v4.31, 2026-12-25)
+Riquadro verde nella pagina del volo e scritta "possibile rimborso" nel tabellone, calcolati dall'app (`js/compensation.js`)
+senza nuove chiamate di rete e senza unità AeroDataBox. È un'indicazione: la causa del ritardo non è nota.
+- Ritardo all'arrivo di almeno 3 ore: 250 / 400 / 600 € per distanza (UE, Islanda, Norvegia, Svizzera), 220 / 350 / 520 £
+  per il Regno Unito; importo massimo dimezzabile sotto le 4 ore. Tra 2 h 45 e 3 ore, a volo arrivato: caso "al limite".
+- Da fuori verso l'UE vale solo per compagnie UE: se la compagnia non è negli elenchi il riquadro lo dice e il tabellone tace.
+- Cancellati e dirottati: avviso con le condizioni (preavviso di 14 giorni, arrivo con almeno 3 ore di ritardo).
+- Regolamento (UE) 2026/2202: si applica dal 23/10/2027 (ritardo oltre le 3 ore, richiesta entro 9 mesi), già previsto nel codice.
+- Test: `node tools/test-compensation.mjs`.
+
 ### L'app funziona anche col tetto AeroDataBox raggiunto (v4.30, 2026-12-07)
 Problema: col tetto giornaliero raggiunto la pagina di un volo mostrava solo il riquadro rosso "Tetto giornaliero
 AeroDataBox raggiunto (13/6 unità … aggiornamenti automatici)" e nient'altro. Causa: il contatore `bgDepth` è globale,
@@ -76,6 +86,7 @@ Da telefono: apri il sito e usa "Aggiungi a schermata Home" per installarla come
 - `index.html`, `style.css` – interfaccia
 - `js/app.js` – pagine e navigazione (hash router)
 - `js/api.js` – AeroDataBox, tracking live, ricerca della tratta precedente
+- `js/compensation.js` – possibile rimborso (regole 261/2004 e UK261)
 - `js/demo.js` – generatore di voli simulati
 - `js/store.js` – preferiti e impostazioni (localStorage)
 - `js/tabs.js` – tab delle pagine aperte e scorrimento col dito

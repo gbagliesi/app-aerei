@@ -4,6 +4,7 @@ import { getSettings, saveSettings, getFavorites, isFavorite, toggleFavorite, ex
 import { greatCircle, distanceKm } from './demo.js';
 import { pushProblem, checkPush, watchFlight, refreshWatch, unwatch, getWatch, listWatches, testPush, EVENT_LABELS, DEFAULT_EVENTS, pendingWatches, activatePending } from './notify.js';
 import { initSync, syncNow, syncAccount, isLinked, createAccount, joinAccount, pairingCode, listDevices, removeDevice, unlinkThis, wipeAccount, setCats, SYNC_CATS, sharedLink, shareLink } from './sync.js';
+import { assess } from './compensation.js';
 import { initTabs, enterTab, setTabInfo, playEnterAnim, closeAllTabs, openTabsCount } from './tabs.js';
 
 // ---------- età dei dati: "aggiornato 3 min fa" (si aggiorna da solo ogni 5 secondi) ----------
@@ -96,7 +97,7 @@ const siteLink = (iata, dir) => {
 const srcTag = x => getSettings().provider !== 'aerodatabox' ? '' : x._officialOnly ? '<small class="src" title="Solo tabellone ufficiale">uff.</small>'
   : x._official ? '<small class="src" title="Tabellone ufficiale + AeroDataBox">uff. + ADB</small>' : '<small class="src" title="Solo AeroDataBox">ADB</small>';
 
-const APP_VERSION = '4.30 · con il tetto AeroDataBox raggiunto la pagina si vede lo stesso (tabelloni ufficiali, FlightAware, copie salvate)';
+const APP_VERSION = '4.31 · avviso «possibile rimborso» per voli molto in ritardo o cancellati (regole europee e britanniche)';
 const $app = document.getElementById('app');
 let timers = [];
 let maps = [];
@@ -459,7 +460,7 @@ function boardTable(list, dir, filter = '', key = '', ctx = null, degraded = nul
         <span class="num"><a href="${flightLink(x)}"><b>${esc(x.number)}</b></a><small>${boardReg(x, dir)}</small></span>
         <span class="dest"><b>${esc(other?.name || other?.iata || '—')}</b><small>${esc(other?.iata || '')}${side?.terminal ? ` · T${esc(side.terminal)}` : ''}${x.codeshares?.length ? ` <button class="csbtn" type="button" title="Anche: ${esc(x.codeshares.join(' '))}">+${x.codeshares.length} code sharing</button>` : ''}</small>${x.codeshares?.length ? `<small class="cslist" hidden>anche ${x.codeshares.map(esc).join(' ')}</small>` : ''}</span>
         <span class="gate">${esc((dir === 'dep' ? side?.gate : side?.belt) || '—')}</span>
-        <span>${statusBadge(x.status)}${srcTag(x)}${x._seenAt ? `<small class="src stale" title="Il volo non è più nei dati ricevuti (si chiedono per orario programmato): resta qui per il forte ritardo, con l’ultimo dato">dato di ${ageTag(x._seenAt, 0)}</small>` : ''}</span>
+        <span>${statusBadge(x.status)}${refundTag(x)}${srcTag(x)}${x._seenAt ? `<small class="src stale" title="Il volo non è più nei dati ricevuti (si chiedono per orario programmato): resta qui per il forte ritardo, con l’ultimo dato">dato di ${ageTag(x._seenAt, 0)}</small>` : ''}</span>
       </div>`;
     }).join('')}
   </div>`;
@@ -659,6 +660,48 @@ function legCard(f, title, cls = '') {
   </div>`;
 }
 
+// ---------- possibile rimborso (regole europee e britanniche, calcolo in js/compensation.js) ----------
+const LAW = {
+  eu: { name: 'regolamento europeo 261/2004', url: 'https://europa.eu/youreurope/citizens/travel/passenger-rights/air/index_it.htm' },
+  uk: { name: 'norma britannica UK261', url: 'https://www.caa.co.uk/air-passengers/travel-problems-and-rights/delays-and-cancellations/delays/' },
+};
+const fmtAmount = a => `${a.value} ${a.currency}`;
+function compensationHtml(f, depAp, arrAp) {
+  const c = assess(f, depAp, arrAp);
+  if (!c) return '';
+  const law = LAW[c.law], late = c.min != null ? fmtDur(c.min) : '';
+  const sum = c.amount ? `<b class="amount">${fmtAmount(c.amount)}</b> a passeggero` : 'una somma fissa a passeggero (distanza non nota)';
+  const upTo = c.amount ? `fino a ${sum}` : sum;
+  const what = {
+    delay: c.basis === 'actual' ? `Il volo è arrivato con <b class="late">${late}</b> di ritardo: potrebbe spettarti ${sum}.`
+      : `Se il ritardo resta così (<b class="late">${late}</b> ${c.basis === 'eta' ? 'all’arrivo previsto' : 'in partenza; l’orario di arrivo aggiornato non è noto'}), potrebbe spettarti ${sum}.`,
+    near: `Il volo è arrivato con <b class="late">${late}</b> di ritardo, al limite delle 3 ore. Conta l’apertura del portellone, qualche minuto dopo l’atterraggio: se ha superato le 3 ore, potrebbe spettarti ${sum}.`,
+    cancel: `Volo cancellato: potrebbe spettarti ${upTo}, se ti hanno avvisato meno di 14 giorni prima. L’importo può ridursi o annullarsi se ti hanno offerto un volo alternativo con orari vicini.`,
+    divert: `Volo dirottato: potrebbe spettarti ${upTo}, se sei arrivato alla destinazione finale con almeno 3 ore di ritardo.`,
+  }[c.kind];
+  const refund = !c.refund ? '' : c.kind === 'cancel' ? '<p>In ogni caso puoi scegliere tra il rimborso del biglietto e un volo alternativo.</p>'
+    : '<p>La partenza è in ritardo di almeno 5 ore: puoi anche rinunciare al viaggio e chiedere il rimborso del biglietto.</p>';
+  const notes = [
+    'Non spetta se la causa è una circostanza eccezionale (maltempo, sciopero dei controllori di volo, chiusura dell’aeroporto): qui la causa non è nota.',
+    c.sure ? '' : `Vale solo se la compagnia che opera il volo ha licenza ${c.law === 'eu' ? 'UE' : 'britannica o UE'}: l’app non può confermarlo per ${esc(f.airline?.name || 'questa compagnia')}.`,
+    c.amount?.halved ? `L’importo pieno è ${c.amount.value * 2} ${c.amount.currency}: sotto le 4 ore di ritardo la compagnia può dimezzarlo.` : '',
+    c.swiss && c.kind !== 'cancel' ? 'Per i voli da o per la Svizzera la compensazione per ritardo è meno sicura: l’autorità svizzera non può imporla alle compagnie.' : '',
+    c.reform ? 'La richiesta va presentata entro 9 mesi dalla partenza.' : '',
+    'Con una coincidenza nella stessa prenotazione contano il ritardo e la distanza fino alla destinazione finale.',
+  ].filter(Boolean);
+  return `<div class="card refund"><span class="eyebrow">Possibile rimborso</span>
+    <p>${what}</p>${refund}
+    <ul class="hint">${notes.map(n => `<li>${n}</li>`).join('')}</ul>
+    <p class="hint">Indicazione calcolata dall’app${c.km ? ` (${c.km.toLocaleString('it-IT')} km)` : ''}, non una certezza. La richiesta si fa alla compagnia. Regole: <a href="${law.url}" target="_blank" rel="noopener">${law.name}</a>.</p></div>`;
+}
+/** Segno nel tabellone: solo quando la norma si applica di sicuro (niente richieste di rete, solo aeroporti noti). */
+function refundTag(x) {
+  const c = assess(x, airportByIata(x.dep?.iata), airportByIata(x.arr?.iata));
+  if (!c?.sure || !['delay', 'cancel'].includes(c.kind)) return '';
+  const est = c.kind === 'delay' && c.basis !== 'actual' ? ', se il ritardo resta così' : '';
+  return `<small class="src refundtag" title="Potrebbe spettare una compensazione${c.amount ? ` di ${fmtAmount(c.amount)}` : ''} a passeggero${est}: i dettagli sono nella pagina del volo">possibile rimborso</small>`;
+}
+
 // ---------- notifiche sul volo (🔔) ----------
 const NOTIFY_SRC = 'notifiche 🔔: le manda il tuo Worker, che controlla il volo ogni 2 minuti sul <b>tabellone ufficiale</b> degli aeroporti di partenza e arrivo; dove non c’è usa <b>AeroDataBox</b> (con la tua chiave, al massimo 30 chiamate per volo). Ogni notifica scrive la fonte';
 const flightDay = f => (f.dep?.sched?.local || '').slice(0, 10);
@@ -741,6 +784,7 @@ async function viewFlight(number, date, depHint) {
     <div id="notify" class="card notify" hidden></div>
     <div id="predict"></div>
     <div id="leg">${legCard(f, 'Questo volo')}</div>
+    <div id="refund"></div>
     <div class="card"><div class="leghead"><span class="eyebrow">Posizione dell'aereo</span><span id="livemeta" class="sub"></span></div><div id="map" class="map"></div></div>
     <div class="card" id="aircraft">${aircraftCard(f.aircraft, date)}</div>
     <div id="inbound"><div class="card"><span class="eyebrow">Da dove arriva l'aereo</span><p class="loading">Cerco la tratta precedente…</p></div></div>
@@ -750,6 +794,7 @@ async function viewFlight(number, date, depHint) {
       f._degraded ? `⚠ AeroDataBox non disponibile: ${esc(f._degraded)}` : '',
       'aereo assegnato e volo precedente: <b>AeroDataBox</b>, poi <b>FlightAware</b>, completati con la rete ADS-B <b>adsb.lol</b>; quando è scritto “probabile” o “stima” è una deduzione dell’app',
       'giornata dell’aereo (in fondo): voli precedenti dalla giornata delle marche se note, altrimenti stimati un anello alla volta come l’aereo in arrivo; le fonti sono scritte sotto l’elenco; ogni volo può avere i suoi avvisi 🔔',
+      'possibile rimborso: calcolato dall’app con gli orari qui sopra, la distanza in linea d’aria e le regole europee (261/2004) o britanniche (UK261)',
       'ritardo previsto, tempo di rotazione, durata e “parte tra / atterra tra”: calcolati dall’app con gli orari qui sopra',
       NOTIFY_SRC, POS_SRC, MAP_SRC])}`;
   bindStars($app);
@@ -761,6 +806,8 @@ async function viewFlight(number, date, depHint) {
   maps.push(map);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 12, attribution: '© OpenStreetMap' }).addTo(map);
   const [A, B] = await Promise.all([f.dep.lat != null ? f.dep : getAirportInfo(f.dep.iata), f.arr.lat != null ? f.arr : getAirportInfo(f.arr.iata)]);
+  const renderRefund = () => { const box = document.getElementById('refund'); if (box) box.innerHTML = compensationHtml(f, A, B); };
+  renderRefund();
   const bounds = [];
   if (A?.lat != null && B?.lat != null) {
     L.polyline(arc(A, B), { color: '#f5b301', weight: 3 }).addTo(map);
@@ -906,7 +953,7 @@ async function viewFlight(number, date, depHint) {
   every(getSettings().refreshSec, async () => {
     try {
       const fresh = (await getFlight(number, date, depHint)).find(l => l.dep?.iata === f.dep.iata);
-      if (fresh) { Object.assign(f, fresh); if (groundAtDep && AIR.includes(f.status)) f.status = 'OnGround'; document.getElementById('leg').innerHTML = legCard(f, 'Questo volo'); tabInfo(); }
+      if (fresh) { Object.assign(f, fresh); if (groundAtDep && AIR.includes(f.status)) f.status = 'OnGround'; document.getElementById('leg').innerHTML = legCard(f, 'Questo volo'); renderRefund(); tabInfo(); }
     } catch { /* riprova al giro successivo */ }
   });
 }
