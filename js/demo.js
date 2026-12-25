@@ -159,6 +159,18 @@ export function flight(number, date) {
   return delayed(found.map(toFlight));
 }
 
+/** Storico di puntualità simulato, stabile per lo stesso numero di volo. */
+export function history(f) {
+  const r = rng(hash(`hist:${f.number}`)), dep = [], arr = [];
+  for (let i = 30; i >= 1; i--) {
+    const day = fmtTime(Date.now() - i * 86400e3).local.slice(0, 10), x = r();
+    const d = x < 0.7 ? Math.round(r() * 12) : Math.round(15 + r() * r() * 150), state = x > 0.985 ? 'canceled' : null;
+    dep.push({ day, sched: f.dep.sched.local.slice(11, 16), delay: state ? null : d, approx: 0, state });
+    arr.push({ day, sched: f.arr.sched.local.slice(11, 16), delay: state ? null : d - Math.round(r() * 12), approx: 0, state });
+  }
+  return delayed({ days: 90, dep: { iata: f.dep.iata, since: dep[0].day, flights: dep }, arr: { iata: f.arr.iata, since: arr[0].day, flights: arr } });
+}
+
 export function byReg(reg, date) {
   const day = new Date(`${date}T00:00:00`).getTime();
   return delayed(legs().filter(l => l.reg === reg && l.depMs >= day - 6 * 3600e3 && l.depMs < day + 86400e3).map(toFlight));

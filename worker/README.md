@@ -95,3 +95,14 @@ senza password né email: il primo dispositivo crea l'account (Impostazioni → 
 con un codice di 8 caratteri valido 10 minuti. `/links` condivide gli anelli della catena dei voli (volo → volo
 precedente) fra tutti i dispositivi: lettura libera, scrittura solo da dispositivi collegati. Nessun segreto da
 configurare: basta ripubblicare il Worker.
+
+## Storico di puntualità (v4.31)
+
+File [`history.js`](history.js), dati nel Durable Object `snapshots` (SQLite). `GET /history?numbers=FR6184&dep=PSA&arr=BRI`.
+- Ogni giorno, dalle 10 UTC, la copia dei tabelloni del giorno prima si riduce a una riga per volo con il ritardo finale;
+  si tengono 120 giorni e se ne mostrano 90. Al primo avvio recupera i giorni già in copia (al massimo 4).
+- Aeroporti raccolti, anche ad app chiusa: quelli che pubblicano le marche, PSA, BRI, FLR, FCO, CIA e quelli consultati
+  nell'app negli ultimi 60 giorni (cron al minuto :02, fino a 15 per giro, dal meno letto di recente).
+- Un volo di cui il tabellone non dice come è andato non viene salvato: non conta come puntuale.
+- Al massimo 50000 righe scritte al giorno (il piano gratuito ne ammette 100000 per account); il resto si riprende il giorno dopo.
+- Test: `node tools/test-history.mjs`.

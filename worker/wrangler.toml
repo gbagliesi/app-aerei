@@ -18,7 +18,8 @@ new_sqlite_classes = ["Watcher"]
 binding = "SELF"
 service = "tabelloni-voli"
 
-# Copia oraria dei tabelloni ufficiali: :17 aeroporti consultati di recente (snapshots.js) e avvistamenti ADS-B
+# Copia oraria dei tabelloni ufficiali: :02 storico di puntualità (history.js) e aeroporti consultati meno di recente;
+# :17 aeroporti consultati di recente (snapshots.js) e avvistamenti ADS-B
 # (adsbwatch.js); :32 e :47 aeroporti che pubblicano le marche
 [triggers]
-crons = ["17 * * * *", "32 * * * *", "47 * * * *"]
+crons = ["2,17 * * * *", "32 * * * *", "47 * * * *"]

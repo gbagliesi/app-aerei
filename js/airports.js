@@ -306,3 +306,17 @@ export function iataByCityName(city) {
   const hits = AIRPORTS.filter(a => keysOf(a).includes(c)); // altri nomi
   return hits.length === 1 ? hits[0].iata : null;
 }
+
+// Aeroporti con il tabellone ufficiale letto dal Worker, con il loro fuso orario
+export const OFFICIAL_AIRPORTS = {
+  PSA: 'Europe/Rome', FLR: 'Europe/Rome', FCO: 'Europe/Rome', CIA: 'Europe/Rome', BRI: 'Europe/Rome', BDS: 'Europe/Rome', FOG: 'Europe/Rome', TAR: 'Europe/Rome',
+  MXP: 'Europe/Rome', LIN: 'Europe/Rome', BLQ: 'Europe/Rome', CTA: 'Europe/Rome', PMO: 'Europe/Rome',
+  GVA: 'Europe/Zurich', ZRH: 'Europe/Zurich', FRA: 'Europe/Berlin', MUC: 'Europe/Berlin',
+  MAD: 'Europe/Madrid', BCN: 'Europe/Madrid', LIS: 'Europe/Lisbon', TRN: 'Europe/Rome', CAG: 'Europe/Rome',
+  STN: 'Europe/London', LGW: 'Europe/London', LTN: 'Europe/London', LCY: 'Europe/London', LYS: 'Europe/Paris', BVA: 'Europe/Paris', AMS: 'Europe/Amsterdam', GOA: 'Europe/Rome', VCE: 'Europe/Rome', HKG: 'Asia/Hong_Kong',
+  TFS: 'Atlantic/Canary', TFN: 'Atlantic/Canary', LPA: 'Atlantic/Canary', ACE: 'Atlantic/Canary', FUE: 'Atlantic/Canary', VLC: 'Europe/Madrid',
+  MAN: 'Europe/London', EDI: 'Europe/London', DUB: 'Europe/Dublin', HAM: 'Europe/Berlin', BER: 'Europe/Berlin', CGN: 'Europe/Berlin',
+  ARN: 'Europe/Stockholm', VIE: 'Europe/Vienna', PRG: 'Europe/Prague', BUD: 'Europe/Budapest', WAW: 'Europe/Warsaw', KRK: 'Europe/Warsaw',
+  SKG: 'Europe/Athens', CHQ: 'Europe/Athens', LCA: 'Asia/Nicosia', PFO: 'Asia/Nicosia', MLA: 'Europe/Malta', ZAG: 'Europe/Zagreb', DBV: 'Europe/Zagreb', SXB: 'Europe/Paris', BSL: 'Europe/Paris', STR: 'Europe/Berlin',
+  CIY: 'Europe/Rome', TPS: 'Europe/Rome', AOI: 'Europe/Rome', TRS: 'Europe/Rome', VRN: 'Europe/Rome', TSF: 'Europe/Rome', SUF: 'Europe/Rome', REG: 'Europe/Rome', CRV: 'Europe/Rome', RMI: 'Europe/Rome',
+};

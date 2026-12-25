@@ -7,7 +7,11 @@
 //
 // La copia si aggiorna quando il Worker legge un tabellone (al massimo ogni 15 minuti per aeroporto) e ogni
 // ora con un controllo pianificato (cron) per gli aeroporti consultati negli ultimi 3 giorni.
-// Si tengono 4 giorni.
+// Per lo storico di puntualità (history.js) un altro controllo legge, a rotazione, anche gli aeroporti consultati negli
+// ultimi 60 giorni e quelli di Giuseppe (ALWAYS). Si tengono 4 giorni.
+
+import { REG_BOARDS, ALWAYS } from './adsbwatch.js';
+import { histDo, histMark, localStamp } from './history.js';
 
 const KEEP_DAYS = 4;
 const THROTTLE_S = 900;
@@ -41,9 +45,26 @@ export async function handleSnap(url, env, json) {
 /** Controllo pianificato: rilegge i tabelloni degli aeroporti consultati di recente e aggiorna la copia. */
 export async function cronSnap(env, readBoard) {
   if (!env.WATCHER) return;
-  const r = await stub(env).fetch('https://do/snap/airports');
-  const { airports = [] } = await r.json();
+  await cronRead(env, readBoard, await seenAirports(env, 3));
+}
+
+/** Controllo pianificato per lo storico: prima riduce i giorni conclusi, poi legge gli aeroporti che cronSnap non copre. */
+export async function cronHistory(env, readBoard) {
+  if (!env.WATCHER) return;
+  await stub(env).fetch('https://do/snap/roll', { method: 'POST' }).catch(() => {});
+  const recent = await seenAirports(env, 3);
+  await cronRead(env, readBoard, (await seenAirports(env, 60, ALWAYS)).filter(a => !recent.includes(a)));
+}
+
+// aeroporti consultati negli ultimi giorni, dal meno letto di recente (REG_BOARDS ha già il suo controllo)
+async function seenAirports(env, days, always = []) {
+  const r = await stub(env).fetch(`https://do/snap/airports?days=${days}&order=tried&always=${always.join(',')}`);
+  return ((await r.json()).airports || []).filter(a => !REG_BOARDS.includes(a));
+}
+async function cronRead(env, readBoard, airports) {
   for (const a of airports.slice(0, MAX_CRON_AIRPORTS)) {
+    // segnato prima di leggere: se il giro si interrompe (limite di richieste del cron) il prossimo riparte dagli altri
+    await stub(env).fetch(`https://do/snap/tried?airport=${a}`, { method: 'POST' }).catch(() => {});
     for (const n of ['D', 'A']) {
       try { await saveSnap(env, a, n, await readBoard(a, n, env), true); } catch { /* sito non raggiungibile: riprovo al prossimo giro */ }
     }
@@ -63,6 +84,8 @@ export async function cronList(env, readBoard, list) {
 /** Parte eseguita dentro il Durable Object (storage = this.storage). */
 export async function snapDo(storage, url, request) {
   const now = Date.now();
+  if (url.pathname === '/snap/roll' || url.pathname === '/snap/history') return histDo(storage, url);
+  if (url.pathname === '/snap/tried') { await storage.put(`tried:${url.searchParams.get('airport')}`, now); return { ok: true }; }
   if (url.pathname === '/snap/put' && request.method === 'POST') {
     const { airport, nature, flights, cron } = await request.json();
     if (!/^[A-Z]{3}$/.test(airport || '') || !Array.isArray(flights)) return { error: 'dati non validi' };
@@ -73,6 +96,7 @@ export async function snapDo(storage, url, request) {
       if (!byDay.has(d)) byDay.set(d, []);
       byDay.get(d).push(f);
     }
+    const seenAt = localStamp(airport, now) || undefined; // quando è stata letta la riga: serve allo storico
     const oldest = dayOf(now - KEEP_DAYS * 86400e3), newest = dayOf(now + 2 * 86400e3);
     for (const [d, list] of byDay) {
       if (d < oldest || d > newest) continue;
@@ -80,9 +104,10 @@ export async function snapDo(storage, url, request) {
       const cur = (await storage.get(key))?.flights || {};
       for (const f of list) {
         const k = `${f.number}|${f.schedDate}`;
-        cur[k] = { ...cur[k], ...f, reg: f.reg || cur[k]?.reg, type: f.type || cur[k]?.type };
+        cur[k] = { ...cur[k], ...f, reg: f.reg || cur[k]?.reg, type: f.type || cur[k]?.type, seenAt };
       }
       await storage.put(key, { flights: cur, updatedAt: new Date(now).toISOString() });
+      histMark(storage, airport, nature, d, now);
     }
     if (!cron) await storage.put(`seen:${airport}`, now); // solo le consultazioni vere tengono l'aeroporto nel controllo orario
     // pulizia dei giorni vecchi (una volta al giorno per aeroporto)
@@ -101,7 +126,12 @@ export async function snapDo(storage, url, request) {
   }
   if (url.pathname === '/snap/airports') {
     const seen = await storage.list({ prefix: 'seen:' });
-    const airports = [...seen].filter(([, t]) => now - t < 3 * 86400e3).sort((a, b) => b[1] - a[1]).map(([k]) => k.slice(5));
+    const days = +url.searchParams.get('days') || 3, always = (url.searchParams.get('always') || '').split(',').filter(Boolean);
+    let airports = [...seen].filter(([, t]) => now - t < days * 86400e3).sort((a, b) => b[1] - a[1]).map(([k]) => k.slice(5));
+    if (url.searchParams.get('order') === 'tried') {
+      const tried = await storage.list({ prefix: 'tried:' });
+      airports = [...new Set([...always, ...airports])].sort((a, b) => (tried.get(`tried:${a}`) || 0) - (tried.get(`tried:${b}`) || 0));
+    }
     return { airports };
   }
   return { error: 'not found' };

@@ -8,13 +8,15 @@
 //   /push/...  notifiche sui voli seguiti (Web Push): vedi notify.js
 //   /fa?...    FlightAware AeroAPI (riserva di AeroDataBox, aereo in arrivo): vedi aeroapi.js
 //   /sync/...  sincronizzazione fra dispositivi; /links anelli condivisi della catena dei voli: vedi sync.js
+//   /history?... storico di puntualità di un volo dai tabelloni ufficiali: vedi history.js
 //   /snap?...  copia giornaliera dei tabelloni ufficiali (anche dei giorni precedenti): vedi snapshots.js
 //
 // Uso personale: le risposte restano in cache 90 secondi, così l'aeroporto riceve poche richieste.
 
 import { Watcher, setBoardFn } from './notify.js';
 import { handleFa } from './aeroapi.js';
-import { saveSnap, handleSnap, cronSnap, cronList } from './snapshots.js';
+import { saveSnap, handleSnap, cronSnap, cronList, cronHistory } from './snapshots.js';
+import { handleHistory } from './history.js';
 import { handleSeen, kickAdsb, REG_BOARDS } from './adsbwatch.js';
 import { handleAdb } from './adbcache.js';
 import { handleSync } from './sync.js';
@@ -88,7 +90,8 @@ async function boardCached(airport, nature, env, ctx) {
       caches.default.put(cacheKey, new Response(JSON.stringify(body), { headers: { 'Cache-Control': `max-age=${CACHE_SECONDS}` } })),
       // copia di riserva per 3 ore: si usa solo se il sito dell'aeroporto non risponde
       caches.default.put(staleKey, new Response(JSON.stringify(body), { headers: { 'Cache-Control': 'max-age=10800' } })),
-      saveSnap(env, airport, nature, flights).catch(() => {}),
+      // senza ctx è un controllo pianificato, che salva da sé: qui risulterebbe una consultazione vera
+      ctx && saveSnap(env, airport, nature, flights).catch(() => {}),
     ]));
     return { body, cache: 'MISS' };
   } catch (e) {
@@ -106,12 +109,14 @@ async function boardForCron(airport, nature, env) {
 
 export default {
   // ogni ora: aggiorna la copia dei tabelloni degli aeroporti consultati negli ultimi giorni (snapshots.js)
+  // :02 storico di puntualità (history.js) e aeroporti consultati meno di recente;
   // :17 aeroporti consultati di recente + avvio degli avvistamenti ADS-B; :32 e :47 gli aeroporti che pubblicano le
   // marche (metà per volta, per restare nel limite di richieste di un cron), per incrociarle sugli altri aeroporti
   async scheduled(event, env, ctx) {
     const half = Math.ceil(REG_BOARDS.length / 2);
     if (event.cron === '32 * * * *') ctx.waitUntil(cronList(env, boardForCron, REG_BOARDS.slice(0, half)));
     else if (event.cron === '47 * * * *') ctx.waitUntil(cronList(env, boardForCron, REG_BOARDS.slice(half)));
+    else if (new Date(event.scheduledTime).getUTCMinutes() < 10) ctx.waitUntil(cronHistory(env, boardForCron));
     else ctx.waitUntil(Promise.all([cronSnap(env, boardForCron), kickAdsb(env).catch(() => {})]));
   },
 
@@ -138,6 +143,7 @@ export default {
       return new Response(r.body, { status: r.status, headers: { 'Content-Type': 'application/json; charset=utf-8', ...cors } });
     }
     if (url.pathname === '/fa' || url.pathname === '/fa/usage') return handleFa(url, env, ctx, json);
+    if (url.pathname === '/history') return handleHistory(url, env, json);
     if (url.pathname === '/snap') return handleSnap(url, env, json);
     if (url.pathname === '/sync' || url.pathname.startsWith('/sync/') || url.pathname === '/links') return handleSync(request, url, env, json);
     if (url.pathname === '/adb' || url.pathname === '/adb/usage') return handleAdb(request, url, ctx, cors, env);

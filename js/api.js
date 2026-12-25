@@ -1,7 +1,7 @@
 // Livello dati: provider "demo" (dati simulati) o "aerodatabox" (dati reali via RapidAPI),
 // più il tracking live della posizione dell'aereo (AeroDataBox / adsb.lol / OpenSky).
 import { getSettings } from './store.js';
-import { airportByIata, AIRPORTS, iataByCityName } from './airports.js';
+import { airportByIata, AIRPORTS, iataByCityName, OFFICIAL_AIRPORTS } from './airports.js';
 import * as demo from './demo.js';
 import { initPCache, pget, pgetA, pput } from './pcache.js';
 import { simulateRotation, arrTime, depTime, LOWCOST_CODES } from './rotation.js';
@@ -222,18 +222,8 @@ const ownInfo = own => own ? { iata: own.iata, icao: own.icao, name: own.name } 
 
 // ---------- tabelloni ufficiali via Cloudflare Worker ----------
 // (Fiumicino, Ciampino, Pisa, Firenze, Puglia, Milano, Bologna, Catania, Palermo, Ginevra, Zurigo, Francoforte, Monaco)
-export const OFFICIAL_AIRPORTS = {
-  PSA: 'Europe/Rome', FLR: 'Europe/Rome', FCO: 'Europe/Rome', CIA: 'Europe/Rome', BRI: 'Europe/Rome', BDS: 'Europe/Rome', FOG: 'Europe/Rome', TAR: 'Europe/Rome',
-  MXP: 'Europe/Rome', LIN: 'Europe/Rome', BLQ: 'Europe/Rome', CTA: 'Europe/Rome', PMO: 'Europe/Rome',
-  GVA: 'Europe/Zurich', ZRH: 'Europe/Zurich', FRA: 'Europe/Berlin', MUC: 'Europe/Berlin',
-  MAD: 'Europe/Madrid', BCN: 'Europe/Madrid', LIS: 'Europe/Lisbon', TRN: 'Europe/Rome', CAG: 'Europe/Rome',
-  STN: 'Europe/London', LGW: 'Europe/London', LTN: 'Europe/London', LCY: 'Europe/London', LYS: 'Europe/Paris', BVA: 'Europe/Paris', AMS: 'Europe/Amsterdam', GOA: 'Europe/Rome', VCE: 'Europe/Rome', HKG: 'Asia/Hong_Kong',
-  TFS: 'Atlantic/Canary', TFN: 'Atlantic/Canary', LPA: 'Atlantic/Canary', ACE: 'Atlantic/Canary', FUE: 'Atlantic/Canary', VLC: 'Europe/Madrid',
-  MAN: 'Europe/London', EDI: 'Europe/London', DUB: 'Europe/Dublin', HAM: 'Europe/Berlin', BER: 'Europe/Berlin', CGN: 'Europe/Berlin',
-  ARN: 'Europe/Stockholm', VIE: 'Europe/Vienna', PRG: 'Europe/Prague', BUD: 'Europe/Budapest', WAW: 'Europe/Warsaw', KRK: 'Europe/Warsaw',
-  SKG: 'Europe/Athens', CHQ: 'Europe/Athens', LCA: 'Asia/Nicosia', PFO: 'Asia/Nicosia', MLA: 'Europe/Malta', ZAG: 'Europe/Zagreb', DBV: 'Europe/Zagreb', SXB: 'Europe/Paris', BSL: 'Europe/Paris', STR: 'Europe/Berlin',
-  CIY: 'Europe/Rome', TPS: 'Europe/Rome', AOI: 'Europe/Rome', TRS: 'Europe/Rome', VRN: 'Europe/Rome', TSF: 'Europe/Rome', SUF: 'Europe/Rome', REG: 'Europe/Rome', CRV: 'Europe/Rome', RMI: 'Europe/Rome',
-};
+// (elenco con i fusi orari in airports.js: lo usa anche il Worker)
+export { OFFICIAL_AIRPORTS };
 // Da dove arriva il tabellone ufficiale di ogni aeroporto (mostrato nella pagina come fonte)
 export const OFFICIAL_SOURCES = {
   PSA: 'pisa-airport.com (Toscana Aeroporti)', FLR: 'firenze-airport.it (Toscana Aeroporti)',
@@ -698,6 +688,21 @@ export function numberAliases(n) {
   const code = m[1].length === 3 ? ICAO_IATA[m[1]] || m[1] : m[1], digits = m[2].replace(/^0+(?=\d)/, '');
   const group = SAME_NUMBERS.find(g => g.includes(code)) || [code];
   return [...new Set([n, ...group.map(c => c + digits)])];
+}
+
+/**
+ * Storico di puntualità del volo, raccolto dal Worker dai tabelloni ufficiali (nessuna unità AeroDataBox).
+ * null se non c'è: Worker assente o vecchio, oppure nessuno dei due aeroporti ha un tabellone ufficiale.
+ */
+export async function getHistory(f) {
+  if (isDemo()) return demo.history(f);
+  const base = (getSettings().workerUrl || '').trim().replace(/\/+$/, ''), dep = f.dep?.iata || '', arr = f.arr?.iata || '';
+  if (!base || !(OFFICIAL_AIRPORTS[dep] || OFFICIAL_AIRPORTS[arr])) return null;
+  const numbers = [...new Set([f.number, ...(f.codeshares || [])].flatMap(numberAliases))].slice(0, 12).join(',');
+  return cached(`hist:${numbers}:${dep}:${arr}`, 10 * 60e3, async () => {
+    const r = await fetch(`${base}/history?numbers=${encodeURIComponent(numbers)}&dep=${dep}&arr=${arr}`);
+    return r.ok ? r.json() : null;
+  });
 }
 
 /** Ricostruisce un volo dai tabelloni ufficiali (partenza e, se c'è, arrivo). */

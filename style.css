@@ -395,3 +395,12 @@ html.drawlock, html.drawlock body { overflow: hidden; }
 .warnmsg { background: #3a2a0f; color: #ffb547; border-radius: 10px; padding: .8rem 1rem; margin: .8rem 0; }
 .meter { height: 8px; background: rgba(255,255,255,.1); border-radius: 4px; overflow: hidden; margin: .3rem 0 .6rem; }
 .meter span { display: block; height: 100%; background: var(--green); }
+
+/* storico di puntualità nella pagina del volo */
+.pstats { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: .6rem; margin: .4rem 0 .9rem; }
+.pstat { border: 1px solid var(--line); border-radius: 10px; padding: .55rem .7rem; }
+.pstat b { display: block; font-size: 1.35rem; }
+.pstat small { color: var(--muted); }
+.phist { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.phist th { text-align: left; color: var(--muted); font-size: .78rem; font-weight: 600; padding: .3rem .4rem .3rem 0; }
+.phist td { border-top: 1px solid var(--line); padding: .4rem .4rem .4rem 0; white-space: nowrap; }

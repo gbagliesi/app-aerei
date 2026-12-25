@@ -1,4 +1,5 @@
-import { getBoard, guessBoardRegs, getFlight, getInbound, getLivePosition, getAirportInfo, isoDate, testKey, getFlightsByReg, liveByReg, testWorker, officialByReg, getRegHistory, getTrace, hexOfReg, rememberFlightReg, refreshLegOfficial, OFFICIAL_AIRPORTS, OFFICIAL_SOURCES, officialInfo, boardAge, boardContext, bgRun, getAdbUsage } from './api.js';
+import { getBoard, guessBoardRegs, getFlight, getInbound, getLivePosition, getAirportInfo, isoDate, testKey, getFlightsByReg, liveByReg, testWorker, officialByReg, getRegHistory, getTrace, hexOfReg, rememberFlightReg, refreshLegOfficial, OFFICIAL_AIRPORTS, OFFICIAL_SOURCES, officialInfo, boardAge, boardContext, bgRun, getAdbUsage, getHistory } from './api.js';
+import { joinSides, punctuality, MIN_FLIGHTS } from './punct.js';
 import { searchAirports, airportByIata, AIRPORTS, norm, airportSearchText } from './airports.js';
 import { getSettings, saveSettings, getFavorites, isFavorite, toggleFavorite, exportFavorites, importFavorites, reorderFavorites, favKey } from './store.js';
 import { greatCircle, distanceKm } from './demo.js';
@@ -96,7 +97,7 @@ const siteLink = (iata, dir) => {
 const srcTag = x => getSettings().provider !== 'aerodatabox' ? '' : x._officialOnly ? '<small class="src" title="Solo tabellone ufficiale">uff.</small>'
   : x._official ? '<small class="src" title="Tabellone ufficiale + AeroDataBox">uff. + ADB</small>' : '<small class="src" title="Solo AeroDataBox">ADB</small>';
 
-const APP_VERSION = '4.30 · con il tetto AeroDataBox raggiunto la pagina si vede lo stesso (tabelloni ufficiali, FlightAware, copie salvate)';
+const APP_VERSION = '4.31 · puntualità del volo negli ultimi 90 giorni, dai tabelloni ufficiali';
 const $app = document.getElementById('app');
 let timers = [];
 let maps = [];
@@ -703,6 +704,45 @@ function bindBell(f, getInb) {
   btn.onclick = () => { box.hidden = !box.hidden; if (!box.hidden) render(); };
 }
 
+// ---------- storico di puntualità del volo ----------
+const HIST_ROWS = 7; // voli elencati subito; gli altri si aprono con "mostra tutti"
+const dayShort = d => new Date(`${d}T12:00:00`).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short' });
+function delayCell(s) {
+  if (!s) return '<span class="sub">—</span>';
+  if (s.state) return `<span class="badge bad">${s.state === 'canceled' ? 'Cancellato' : 'Dirottato'}</span>`;
+  const d = s.delay, cls = d <= 15 ? 'go' : d < 60 ? 'warn' : 'bad';
+  return `<span class="badge ${cls}">${s.approx ? '≈ ' : ''}${d === 0 ? 'in orario' : d < 0 ? `${fmtDur(-d)} prima` : `+${fmtDur(d)}`}</span>`;
+}
+function historyHtml(f, h) {
+  const rows = joinSides(h), p = punctuality(rows);
+  const since = [h.dep?.since, h.arr?.since].filter(Boolean).sort()[0];
+  const src = isDemo() ? 'Fonte: dati dimostrativi.' : `Fonte: tabelloni ufficiali di ${[h.dep, h.arr].filter(Boolean).map(s => esc(s.iata)).join(' e ')}${since ? `, raccolti dal ${dayShort(since)}` : ''}.`;
+  const head = `<div class="leghead"><span class="eyebrow">Puntualità di ${esc(f.number)}</span><span class="sub">ultimi ${h.days} giorni</span></div>`;
+  if (!rows.length) return `${head}<p class="hint">Nessun volo ${esc(f.number)} ancora registrato: i dati si raccolgono giorno per giorno, da quando l’aeroporto viene controllato.</p><p class="hint sources">${src}</p>`;
+  const verb = p.side === 'arr' ? 'arrivati' : 'partiti', ap = p.side === 'arr' ? f.arr?.iata : f.dep?.iata;
+  const tile = (v, l) => `<div class="pstat"><b>${v}</b><small>${l}</small></div>`;
+  const stats = p.enough ? `<div class="pstats">
+      ${tile(`${p.onTime}%`, `${verb} a ${esc(ap)} entro 15 min`)}
+      ${tile(p.median === 0 ? 'in orario' : p.median < 0 ? `−${fmtDur(-p.median)}` : `+${fmtDur(p.median)}`, 'scostamento tipico (mediana)')}
+      ${tile(p.over60, `su ${p.n} con ritardo di almeno 1 ora`)}
+      ${tile(p.canceled, `cancellat${p.canceled === 1 ? 'o' : 'i'}${p.diverted ? `, ${p.diverted} dirottat${p.diverted === 1 ? 'o' : 'i'}` : ''}`)}</div>`
+    : `<p class="hint">Ancora pochi voli registrati (${p.n}): le percentuali compaiono da ${MIN_FLIGHTS} voli in poi.</p>`;
+  const tr = (r, i) => `<tr${i >= HIST_ROWS ? ' hidden' : ''}><td>${esc(dayShort(r.day))}</td>${h.dep ? `<td>${delayCell(r.dep)}</td>` : ''}${h.arr ? `<td>${delayCell(r.arr)}</td>` : ''}</tr>`;
+  const approx = rows.some(r => r.dep?.approx || r.arr?.approx);
+  return `${head}${stats}
+    <table class="phist"><thead><tr><th>Giorno</th>${h.dep ? `<th>Partenza ${esc(h.dep.iata)}</th>` : ''}${h.arr ? `<th>Arrivo ${esc(h.arr.iata)}</th>` : ''}</tr></thead><tbody>${rows.map(tr).join('')}</tbody></table>
+    ${rows.length > HIST_ROWS ? `<p><button class="ghost" id="phmore">Mostra tutti (${rows.length})</button></p>` : ''}
+    <p class="hint sources">${src}${approx ? ' ≈ = l’aeroporto non ha pubblicato l’orario effettivo: vale l’ultimo orario stimato, o quello programmato se non ne indicava altri.' : ''}</p>`;
+}
+async function loadPunctuality(f) {
+  const h = await getHistory(f).catch(() => null), box = document.getElementById('punct');
+  if (!box || !h) return; // il riquadro resta nascosto
+  box.innerHTML = historyHtml(f, h);
+  box.hidden = false;
+  const more = document.getElementById('phmore');
+  if (more) more.onclick = () => { box.querySelectorAll('tr[hidden]').forEach(t => { t.hidden = false; }); more.parentElement.remove(); };
+}
+
 async function viewFlight(number, date, depHint) {
   $app.innerHTML = `<div class="loading">Cerco il volo ${esc(number)}…</div>`;
   let legs;
@@ -744,6 +784,7 @@ async function viewFlight(number, date, depHint) {
     <div class="card"><div class="leghead"><span class="eyebrow">Posizione dell'aereo</span><span id="livemeta" class="sub"></span></div><div id="map" class="map"></div></div>
     <div class="card" id="aircraft">${aircraftCard(f.aircraft, date)}</div>
     <div id="inbound"><div class="card"><span class="eyebrow">Da dove arriva l'aereo</span><p class="loading">Cerco la tratta precedente…</p></div></div>
+    <div class="card" id="punct" hidden></div>
     <div class="card" id="chain"><span class="eyebrow">La giornata dell'aereo</span><p class="loading">Ricostruisco i voli precedenti dell'aereo…</p></div>
     ${pageSources(isDemo() ? [DEMO_SRC, MAP_SRC] : [
       'orari, terminal, gate, check-in, nastro e stato: indicati in fondo a ogni riquadro. Quando c’è il <b>tabellone ufficiale dell’aeroporto</b> (partenza e/o arrivo) ha la priorità per questi dati; il resto viene da <b>AeroDataBox</b> (se non risponde, da <b>FlightAware</b>)',
@@ -751,8 +792,10 @@ async function viewFlight(number, date, depHint) {
       'aereo assegnato e volo precedente: <b>AeroDataBox</b>, poi <b>FlightAware</b>, completati con la rete ADS-B <b>adsb.lol</b>; quando è scritto “probabile” o “stima” è una deduzione dell’app',
       'giornata dell’aereo (in fondo): voli precedenti dalla giornata delle marche se note, altrimenti stimati un anello alla volta come l’aereo in arrivo; le fonti sono scritte sotto l’elenco; ogni volo può avere i suoi avvisi 🔔',
       'ritardo previsto, tempo di rotazione, durata e “parte tra / atterra tra”: calcolati dall’app con gli orari qui sopra',
+      'puntualità: ritardi finali letti ogni giorno dal Worker sui <b>tabelloni ufficiali</b> dei due aeroporti, senza AeroDataBox',
       NOTIFY_SRC, POS_SRC, MAP_SRC])}`;
   bindStars($app);
+  loadPunctuality(f);
   let inbound = null, inboundGuess = false;
   bindBell(f, () => [inbound, inboundGuess]);
 

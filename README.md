@@ -18,6 +18,8 @@ dettaglio del volo con tracking in tempo reale su mappa, l'aereo "in arrivo" che
 - **Fonti** in fondo a ogni pagina: da dove arriva ogni dato (tabellone ufficiale dell'aeroporto, AeroDataBox, ADS-B, calcoli dell'app).
 - **Notifiche** (🔔 sul volo): atterraggio e decollo dell'aereo in arrivo, gate e cambi gate, imbarco, ritardi, decollo,
   atterraggio, nastro bagagli, cancellazione. Le manda il Worker, anche ad app chiusa (su iPhone/iPad dall'app aggiunta alla schermata Home).
+- **Puntualità** del volo negli ultimi 90 giorni (dalla v4.31): quota di voli entro 15 minuti, ritardo tipico, cancellazioni ed
+  elenco dei singoli giorni, dai tabelloni ufficiali copiati dal Worker (worker/history.js, js/punct.js). Nessuna unità AeroDataBox.
 - **Preferiti** (☆): aeroporti, tratte (con vista dedicata e tratta inversa) e voli; esportabili/importabili in JSON.
 - **Modalità demo** con voli simulati e coerenti, per provarla senza chiave API.
 
