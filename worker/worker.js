@@ -208,7 +208,9 @@ export default {
     // lettura dei controlli pianificati: salva la copia (senza contare come consultazione) e risponde in breve
     if (url.searchParams.get('cron')) {
       try {
-        const flights = await boardForCron(airport, nature, env);
+        // Schiphol: 45 pagine per la finestra intera, che con le altre chiamate supera il limite di 50 per esecuzione del
+        // piano gratuito. Per la copia oraria basta una finestra più corta, letta senza toccare la cache dell'app.
+        const flights = airport === 'AMS' ? await readBoard(airport, nature, { ...env, SHORT_WINDOW: true }) : await boardForCron(airport, nature, env);
         await saveSnap(env, airport, nature, flights, true);
         return json({ airport, nature, count: flights.length });
       } catch (e) { return json({ error: String(e.message || e) }, 502); }
@@ -1038,7 +1040,7 @@ async function schiphol(nature, log, env) {
   const A = nature === 'A', tz = 'Europe/Amsterdam';
   const iso = n => `${n.date}T${n.hm}:00`;
   const base = `https://api.schiphol.nl/public/public-flights/v4/flights?flightDirection=${A ? 'A' : 'D'}&includedelays=false&isOperationalFlight=true&sort=%2BscheduleTime`
-    + `&searchDateTimeField=scheduleDateTime&fromDateTime=${iso(localNow(tz, -150))}&toDateTime=${iso(localNow(tz, 600))}`;
+    + `&searchDateTimeField=scheduleDateTime&fromDateTime=${iso(localNow(tz, -150))}&toDateTime=${iso(localNow(tz, env.SHORT_WINDOW ? 210 : 600))}`;
   const token = await schipholToken(env, log);
   const headers = { 'Accept': 'application/json', 'Authorization': `Bearer ${token}` };
   const page = async p => {
