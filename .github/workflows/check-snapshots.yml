@@ -27,6 +27,7 @@ jobs:
           if [ "$READ" = si ]; then for a in $AIRPORTS; do for n in D A; do
             echo "lettura $a $n $(curl -s -m 60 -w ' HTTP%{http_code} %{time_total}s' "$W/board?airport=$a&nature=$n&cron=1" | tail -c 250 | tr '\n' ' ')" &
           done; done; wait; fi
+          curl -s "$W/snap?status=1" | jq -r '.airports[]? | "giro \(.airport) consultato=\(.seen) tentato=\(.tried)"'
           one() { for i in 0 1 2 3; do d=$(date -u -d "-$i day" +%F); for n in D A; do
             curl -s -m 40 "$W/snap?airport=$1&nature=$n&day=$d" | jq -r --arg k "$1 $n $d" '"\($k) voli=\(.flights|length) conclusi=\([.flights[]?|select(.actual or .actualAt)]|length) copia=\(.updatedAt)"'
           done; done; }

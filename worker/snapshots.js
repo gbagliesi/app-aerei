@@ -15,7 +15,7 @@ import { histDo, histMark, localStamp } from './history.js';
 
 const KEEP_DAYS = 4;
 const THROTTLE_S = 900;
-const MAX_CRON_AIRPORTS = 10; // 2 letture per aeroporto; Cloudflare ammette 32 chiamate fra Worker per esecuzione
+const MAX_CRON_AIRPORTS = 14; // 2 letture per aeroporto; Cloudflare ammette 32 chiamate fra Worker per esecuzione
 const FIELDS = ['number', 'airline', 'schedDate', 'sched', 'est', 'estAt', 'actual', 'actualAt', 'status', 'statusCode', 'city', 'cityCode', 'reg', 'type', 'codeshare', 'terminal'];
 
 const slim = f => Object.fromEntries(FIELDS.filter(k => f[k] != null && f[k] !== '').map(k => [k, f[k]]));
@@ -35,6 +35,8 @@ export async function saveSnap(env, airport, nature, flights, force = false) {
 /** GET /snap dal Worker. */
 export async function handleSnap(url, env, json) {
   if (!env.WATCHER) return json({ error: 'copie non configurate nel Worker (manca il Durable Object WATCHER)' }, 501);
+  // GET /snap?status=1: aeroporti nel giro dei controlli pianificati, con l'ultima consultazione e l'ultimo tentativo
+  if (url.searchParams.get('status')) return json(await (await stub(env).fetch('https://do/snap/airports?days=60&detail=1')).json());
   const airport = (url.searchParams.get('airport') || '').toUpperCase(), nature = url.searchParams.get('nature') === 'A' ? 'A' : 'D';
   const day = url.searchParams.get('day') || '';
   if (!/^[A-Z]{3}$/.test(airport) || !/^\d{4}-\d\d-\d\d$/.test(day)) return json({ error: 'parametri non validi (airport, nature, day=YYYY-MM-DD)' }, 400);
@@ -42,31 +44,30 @@ export async function handleSnap(url, env, json) {
   return json(await r.json(), r.status, { 'Cache-Control': 'max-age=300' });
 }
 
-/** Controllo pianificato: rilegge i tabelloni degli aeroporti consultati di recente e aggiorna la copia. */
+/** Controllo pianificato (:17): gli aeroporti di Giuseppe ogni ora, poi quelli consultati di recente, dal meno letto. */
 export async function cronSnap(env) {
   if (!env.WATCHER) return;
-  await cronRead(env, await seenAirports(env, 3));
+  const rest = (await seenAirports(env, 60)).filter(a => !ALWAYS.includes(a));
+  await cronRead(env, [...ALWAYS, ...rest]);
 }
 
-/** Controllo pianificato per lo storico: prima riduce i giorni conclusi, poi legge gli aeroporti che cronSnap non copre. */
+/** Controllo pianificato (:02): riduce i giorni conclusi per lo storico, poi continua il giro degli altri aeroporti. */
 export async function cronHistory(env) {
   if (!env.WATCHER) return;
   await stub(env).fetch('https://do/snap/roll', { method: 'POST' }).catch(() => {});
-  const recent = await seenAirports(env, 3);
-  await cronRead(env, (await seenAirports(env, 60, ALWAYS)).filter(a => !recent.includes(a)));
+  await cronRead(env, (await seenAirports(env, 60)).filter(a => !ALWAYS.includes(a)));
 }
 
 // aeroporti consultati negli ultimi giorni, dal meno letto di recente (REG_BOARDS ha già il suo controllo)
-async function seenAirports(env, days, always = []) {
-  const r = await stub(env).fetch(`https://do/snap/airports?days=${days}&order=tried&always=${always.join(',')}`);
+async function seenAirports(env, days) {
+  const r = await stub(env).fetch(`https://do/snap/airports?days=${days}&order=tried`);
   return ((await r.json()).airports || []).filter(a => !REG_BOARDS.includes(a));
 }
 async function cronRead(env, airports) {
-  for (const a of airports.slice(0, MAX_CRON_AIRPORTS)) {
-    // segnato prima di leggere: se il giro si interrompe (limite di richieste del cron) il prossimo riparte dagli altri
-    await stub(env).fetch(`https://do/snap/tried?airport=${a}`, { method: 'POST' }).catch(() => {});
-    await readAndSave(env, a);
-  }
+  const list = airports.slice(0, MAX_CRON_AIRPORTS);
+  // segnati prima di leggere: se il giro si interrompe, il prossimo riparte dagli altri
+  await stub(env).fetch(`https://do/snap/tried?airports=${list.join(',')}`, { method: 'POST' }).catch(() => {});
+  for (const a of list) await readAndSave(env, a);
 }
 // Ogni tabellone si legge in un'esecuzione separata del Worker (GET /board?…&cron=1, che salva la copia): leggendoli tutti
 // nella stessa, il piano gratuito la interrompeva dopo 3 o 4 aeroporti e gli ultimi dell'elenco non venivano mai copiati.
@@ -86,7 +87,11 @@ export async function cronList(env, list) {
 export async function snapDo(storage, url, request) {
   const now = Date.now();
   if (url.pathname === '/snap/roll' || url.pathname === '/snap/history') return histDo(storage, url);
-  if (url.pathname === '/snap/tried') { await storage.put(`tried:${url.searchParams.get('airport')}`, now); return { ok: true }; }
+  if (url.pathname === '/snap/tried') {
+    const list = url.searchParams.get('airports').split(',').filter(Boolean);
+    if (list.length) await storage.put(Object.fromEntries(list.map(a => [`tried:${a}`, now])));
+    return { ok: true };
+  }
   if (url.pathname === '/snap/put' && request.method === 'POST') {
     const { airport, nature, flights, cron } = await request.json();
     if (!/^[A-Z]{3}$/.test(airport || '') || !Array.isArray(flights)) return { error: 'dati non validi' };
@@ -127,11 +132,15 @@ export async function snapDo(storage, url, request) {
   }
   if (url.pathname === '/snap/airports') {
     const seen = await storage.list({ prefix: 'seen:' });
-    const days = +url.searchParams.get('days') || 3, always = (url.searchParams.get('always') || '').split(',').filter(Boolean);
+    const days = +url.searchParams.get('days') || 3;
     let airports = [...seen].filter(([, t]) => now - t < days * 86400e3).sort((a, b) => b[1] - a[1]).map(([k]) => k.slice(5));
     if (url.searchParams.get('order') === 'tried') {
       const tried = await storage.list({ prefix: 'tried:' });
-      airports = [...new Set([...always, ...airports])].sort((a, b) => (tried.get(`tried:${a}`) || 0) - (tried.get(`tried:${b}`) || 0));
+      airports = airports.sort((a, b) => (tried.get(`tried:${a}`) || 0) - (tried.get(`tried:${b}`) || 0));
+    }
+    if (url.searchParams.get('detail')) {
+      const tried = await storage.list({ prefix: 'tried:' }), iso = t => (t ? new Date(t).toISOString() : null);
+      return { airports: airports.map(a => ({ airport: a, seen: iso(seen.get(`seen:${a}`)), tried: iso(tried.get(`tried:${a}`)) })) };
     }
     return { airports };
   }
