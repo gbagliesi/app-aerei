@@ -113,11 +113,12 @@ export default {
   // :17 aeroporti consultati di recente + avvio degli avvistamenti ADS-B; :32 e :47 gli aeroporti che pubblicano le
   // marche (metà per volta, per restare nel limite di richieste di un cron), per incrociarle sugli altri aeroporti
   async scheduled(event, env, ctx) {
+    // await e non ctx.waitUntil: Cloudflare interrompe il lavoro lasciato in waitUntil 30 secondi dopo la fine della funzione
     const half = Math.ceil(REG_BOARDS.length / 2);
-    if (event.cron === '32 * * * *') ctx.waitUntil(cronList(env, REG_BOARDS.slice(0, half)));
-    else if (event.cron === '47 * * * *') ctx.waitUntil(cronList(env, REG_BOARDS.slice(half)));
-    else if (new Date(event.scheduledTime).getUTCMinutes() < 10) ctx.waitUntil(cronHistory(env));
-    else ctx.waitUntil(Promise.all([cronSnap(env), kickAdsb(env).catch(() => {})]));
+    if (event.cron === '32 * * * *') await cronList(env, REG_BOARDS.slice(0, half));
+    else if (event.cron === '47 * * * *') await cronList(env, REG_BOARDS.slice(half));
+    else if (new Date(event.scheduledTime).getUTCMinutes() < 10) await cronHistory(env);
+    else await Promise.all([cronSnap(env), kickAdsb(env).catch(() => {})]);
   },
 
   async fetch(request, env, ctx) {
