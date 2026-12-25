@@ -18,7 +18,7 @@ dettaglio del volo con tracking in tempo reale su mappa, l'aereo "in arrivo" che
 - **Fonti** in fondo a ogni pagina: da dove arriva ogni dato (tabellone ufficiale dell'aeroporto, AeroDataBox, ADS-B, calcoli dell'app).
 - **Notifiche** (🔔 sul volo): atterraggio e decollo dell'aereo in arrivo, gate e cambi gate, imbarco, ritardi, decollo,
   atterraggio, nastro bagagli, cancellazione. Le manda il Worker, anche ad app chiusa (su iPhone/iPad dall'app aggiunta alla schermata Home).
-- **Puntualità** del volo negli ultimi 90 giorni (dalla v4.31): quota di voli entro 15 minuti, ritardo tipico, cancellazioni ed
+- **Puntualità** del volo negli ultimi 90 giorni (dalla v4.32): quota di voli entro 15 minuti, ritardo tipico, cancellazioni ed
   elenco dei singoli giorni, dai tabelloni ufficiali copiati dal Worker (worker/history.js, js/punct.js). Nessuna unità AeroDataBox.
 - **Preferiti** (☆): aeroporti, tratte (con vista dedicata e tratta inversa) e voli; esportabili/importabili in JSON.
 - **Modalità demo** con voli simulati e coerenti, per provarla senza chiave API.
@@ -30,6 +30,16 @@ dettaglio del volo con tracking in tempo reale su mappa, l'aereo "in arrivo" che
 | Posizione live | AeroDataBox, poi [adsb.lol](https://api.adsb.lol) e [OpenSky Network](https://opensky-network.org) | gratis, senza chiave |
 
 La chiave RapidAPI si inserisce in **Impostazioni** e resta salvata solo nel browser.
+
+### Avviso "possibile rimborso" (v4.31, 2026-12-25)
+Riquadro verde nella pagina del volo e scritta "possibile rimborso" nel tabellone, calcolati dall'app (`js/compensation.js`)
+senza nuove chiamate di rete e senza unità AeroDataBox. È un'indicazione: la causa del ritardo non è nota.
+- Ritardo all'arrivo di almeno 3 ore: 250 / 400 / 600 € per distanza (UE, Islanda, Norvegia, Svizzera), 220 / 350 / 520 £
+  per il Regno Unito; importo massimo dimezzabile sotto le 4 ore. Tra 2 h 45 e 3 ore, a volo arrivato: caso "al limite".
+- Da fuori verso l'UE vale solo per compagnie UE: se la compagnia non è negli elenchi il riquadro lo dice e il tabellone tace.
+- Cancellati e dirottati: avviso con le condizioni (preavviso di 14 giorni, arrivo con almeno 3 ore di ritardo).
+- Regolamento (UE) 2026/2202: si applica dal 23/10/2027 (ritardo oltre le 3 ore, richiesta entro 9 mesi), già previsto nel codice.
+- Test: `node tools/test-compensation.mjs`.
 
 ### L'app funziona anche col tetto AeroDataBox raggiunto (v4.30, 2026-12-07)
 Problema: col tetto giornaliero raggiunto la pagina di un volo mostrava solo il riquadro rosso "Tetto giornaliero
@@ -78,6 +88,7 @@ Da telefono: apri il sito e usa "Aggiungi a schermata Home" per installarla come
 - `index.html`, `style.css` – interfaccia
 - `js/app.js` – pagine e navigazione (hash router)
 - `js/api.js` – AeroDataBox, tracking live, ricerca della tratta precedente
+- `js/compensation.js` – possibile rimborso (regole 261/2004 e UK261)
 - `js/demo.js` – generatore di voli simulati
 - `js/store.js` – preferiti e impostazioni (localStorage)
 - `js/tabs.js` – tab delle pagine aperte e scorrimento col dito

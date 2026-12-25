@@ -96,7 +96,7 @@ con un codice di 8 caratteri valido 10 minuti. `/links` condivide gli anelli del
 precedente) fra tutti i dispositivi: lettura libera, scrittura solo da dispositivi collegati. Nessun segreto da
 configurare: basta ripubblicare il Worker.
 
-## Storico di puntualità (v4.31)
+## Storico di puntualità (v4.32)
 
 File [`history.js`](history.js), dati nel Durable Object `snapshots` (SQLite). `GET /history?numbers=FR6184&dep=PSA&arr=BRI`.
 - Ogni giorno, dalle 10 UTC, la copia dei tabelloni del giorno prima si riduce a una riga per volo con il ritardo finale;
