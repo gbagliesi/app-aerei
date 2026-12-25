@@ -15,7 +15,7 @@ import { histDo, histMark, localStamp } from './history.js';
 
 const KEEP_DAYS = 4;
 const THROTTLE_S = 900;
-const MAX_CRON_AIRPORTS = 15;
+const MAX_CRON_AIRPORTS = 10; // 2 letture per aeroporto; Cloudflare ammette 32 chiamate fra Worker per esecuzione
 const FIELDS = ['number', 'airline', 'schedDate', 'sched', 'est', 'estAt', 'actual', 'actualAt', 'status', 'statusCode', 'city', 'cityCode', 'reg', 'type', 'codeshare', 'terminal'];
 
 const slim = f => Object.fromEntries(FIELDS.filter(k => f[k] != null && f[k] !== '').map(k => [k, f[k]]));
@@ -43,17 +43,17 @@ export async function handleSnap(url, env, json) {
 }
 
 /** Controllo pianificato: rilegge i tabelloni degli aeroporti consultati di recente e aggiorna la copia. */
-export async function cronSnap(env, readBoard) {
+export async function cronSnap(env) {
   if (!env.WATCHER) return;
-  await cronRead(env, readBoard, await seenAirports(env, 3));
+  await cronRead(env, await seenAirports(env, 3));
 }
 
 /** Controllo pianificato per lo storico: prima riduce i giorni conclusi, poi legge gli aeroporti che cronSnap non copre. */
-export async function cronHistory(env, readBoard) {
+export async function cronHistory(env) {
   if (!env.WATCHER) return;
   await stub(env).fetch('https://do/snap/roll', { method: 'POST' }).catch(() => {});
   const recent = await seenAirports(env, 3);
-  await cronRead(env, readBoard, (await seenAirports(env, 60, ALWAYS)).filter(a => !recent.includes(a)));
+  await cronRead(env, (await seenAirports(env, 60, ALWAYS)).filter(a => !recent.includes(a)));
 }
 
 // aeroporti consultati negli ultimi giorni, dal meno letto di recente (REG_BOARDS ha già il suo controllo)
@@ -61,24 +61,25 @@ async function seenAirports(env, days, always = []) {
   const r = await stub(env).fetch(`https://do/snap/airports?days=${days}&order=tried&always=${always.join(',')}`);
   return ((await r.json()).airports || []).filter(a => !REG_BOARDS.includes(a));
 }
-async function cronRead(env, readBoard, airports) {
+async function cronRead(env, airports) {
   for (const a of airports.slice(0, MAX_CRON_AIRPORTS)) {
     // segnato prima di leggere: se il giro si interrompe (limite di richieste del cron) il prossimo riparte dagli altri
     await stub(env).fetch(`https://do/snap/tried?airport=${a}`, { method: 'POST' }).catch(() => {});
-    for (const n of ['D', 'A']) {
-      try { await saveSnap(env, a, n, await readBoard(a, n, env), true); } catch { /* sito non raggiungibile: riprovo al prossimo giro */ }
-    }
+    await readAndSave(env, a);
   }
+}
+// Ogni tabellone si legge in un'esecuzione separata del Worker (GET /board?…&cron=1, che salva la copia): leggendoli tutti
+// nella stessa, il piano gratuito la interrompeva dopo 3 o 4 aeroporti e gli ultimi dell'elenco non venivano mai copiati.
+async function readAndSave(env, a) {
+  await Promise.all(['D', 'A'].map(async n => {
+    try { const r = await env.SELF.fetch(`https://self/board?airport=${a}&nature=${n}&cron=1`); await r.body?.cancel(); } catch { /* sito non raggiungibile: riprovo al prossimo giro */ }
+  }));
 }
 
 /** Copia di un elenco fisso di aeroporti (quelli che pubblicano le marche), anche se nessuno li consulta. */
-export async function cronList(env, readBoard, list) {
+export async function cronList(env, list) {
   if (!env.WATCHER) return;
-  for (const a of list) {
-    for (const n of ['D', 'A']) {
-      try { await saveSnap(env, a, n, await readBoard(a, n, env), true); } catch { /* riprovo al prossimo giro */ }
-    }
-  }
+  for (const a of list) await readAndSave(env, a);
 }
 
 /** Parte eseguita dentro il Durable Object (storage = this.storage). */

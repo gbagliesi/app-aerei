@@ -64,7 +64,8 @@ export function localStamp(airport, now) {
 }
 
 function tables(sql) {
-  sql.exec('CREATE TABLE IF NOT EXISTS hist (num TEXT, ap TEXT, nat TEXT, day TEXT, sched TEXT, delay INTEGER, approx INTEGER, state TEXT, oth TEXT, PRIMARY KEY (num, ap, nat, day)) WITHOUT ROWID');
+  // l'orario fa parte della chiave: un volo a cavallo della mezzanotte può comparire due volte nello stesso giorno
+  sql.exec('CREATE TABLE IF NOT EXISTS hist2 (num TEXT, ap TEXT, nat TEXT, day TEXT, sched TEXT, delay INTEGER, approx INTEGER, state TEXT, oth TEXT, PRIMARY KEY (num, ap, nat, day, sched)) WITHOUT ROWID');
   // sigle in code sharing → sigla con cui il volo è salvato
   sql.exec('CREATE TABLE IF NOT EXISTS hist_alias (num TEXT, ap TEXT, nat TEXT, main TEXT, PRIMARY KEY (num, ap, nat)) WITHOUT ROWID');
   // copie giornaliere ancora da ridurre
@@ -83,10 +84,11 @@ export async function histRoll(storage, now = Date.now()) {
   const sql = storage.sql;
   tables(sql);
   // prima volta: recupera i giorni già in copia
-  if (!(await storage.get('hist:init'))) {
+  if (!(await storage.get('hist:init2'))) {
+    sql.exec('DROP TABLE IF EXISTS hist'); // prima versione, usata per un'ora il 25/12/2026: si ricostruisce dalle copie
     for (const k of (await storage.list({ prefix: 'seen:' })).keys())
       for (const nat of ['D', 'A']) for (let i = 1; i <= 4; i++) sql.exec('INSERT OR IGNORE INTO hist_todo VALUES (?, ?, ?)', k.slice(5), nat, dayOf(now - i * 86400e3));
-    await storage.put('hist:init', now);
+    await storage.put('hist:init2', now);
   }
   const today = dayOf(now), w = await storage.get('hist:writes');
   let used = w?.day === today ? w.n : 0, rows = 0, boards = 0;
@@ -94,31 +96,33 @@ export async function histRoll(storage, now = Date.now()) {
     if (!isFinal(day, now)) continue;
     if (used >= MAX_WRITES_DAY) break;
     const snap = await storage.get(`snap:${ap}:${nat}:${day}`);
-    const best = new Map();
+    const best = [];
     for (const f of Object.values(snap?.flights || {})) {
       const o = f.number && outcome(f, nat);
       if (!o) continue;
-      // stessa sigla due volte nel giorno (orario programmato cambiato): vale la riga letta per ultima
-      const old = best.get(f.number);
-      if (!old || (f.seenAt || '') >= (old.f.seenAt || '')) best.set(f.number, { f, o });
+      // stessa sigla a meno di 3 ore: è lo stesso volo con l'orario programmato cambiato, vale la riga letta per ultima
+      const old = best.find(b => b.f.number === f.number && Math.abs(min(b.f.schedDate) - min(f.schedDate)) < 180);
+      if (!old) best.push({ f, o });
+      else if ((f.seenAt || '') >= (old.f.seenAt || '')) Object.assign(old, { f, o });
     }
     storage.transactionSync(() => {
-      for (const [num, { f, o }] of best) {
-        used += sql.exec('INSERT OR REPLACE INTO hist VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', num, ap, nat, day, f.schedDate.slice(11, 16), o.delay, o.approx, o.state, f.cityCode || null).rowsWritten;
+      for (const { f, o } of best) {
+        const num = f.number;
+        used += sql.exec('INSERT OR REPLACE INTO hist2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', num, ap, nat, day, f.schedDate.slice(11, 16), o.delay, o.approx, o.state, f.cityCode || null).rowsWritten;
         for (const a of f.codeshare || []) if (a && a !== num)
           used += sql.exec('INSERT INTO hist_alias VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET main = excluded.main WHERE main <> excluded.main', a, ap, nat, num).rowsWritten;
       }
       sql.exec('DELETE FROM hist_todo WHERE ap = ? AND nat = ? AND day = ?', ap, nat, day);
     });
-    if (best.size) {
+    if (best.length) {
       const k = `hist:since:${ap}:${nat}`, s = await storage.get(k);
       if (!s || day < s) await storage.put(k, day);
     }
-    rows += best.size; boards++;
+    rows += best.length; boards++;
   }
   if (boards) await storage.put('hist:writes', { day: today, n: used });
   if (now - ((await storage.get('hist:clean')) || 0) > CLEAN_MS) {
-    sql.exec('DELETE FROM hist WHERE day < ?', dayOf(now - KEEP_DAYS * 86400e3));
+    sql.exec('DELETE FROM hist2 WHERE day < ?', dayOf(now - KEEP_DAYS * 86400e3));
     await storage.put('hist:clean', now);
   }
   return { boards, rows, writes: used };
@@ -128,7 +132,7 @@ export async function histRoll(storage, now = Date.now()) {
 async function side(storage, numbers, ap, nat, other, now) {
   const sql = storage.sql, q = n => n.map(() => '?').join(',');
   const from = dayOf(now - SHOW_DAYS * 86400e3);
-  const pick = nums => sql.exec(`SELECT day, sched, delay, approx, state, oth FROM hist WHERE num IN (${q(nums)}) AND ap = ? AND nat = ? AND day >= ?`, ...nums, ap, nat, from).toArray();
+  const pick = nums => sql.exec(`SELECT day, sched, delay, approx, state, oth FROM hist2 WHERE num IN (${q(nums)}) AND ap = ? AND nat = ? AND day >= ?`, ...nums, ap, nat, from).toArray();
   let rows = pick(numbers);
   if (!rows.length) {
     const mains = [...new Set(sql.exec(`SELECT main FROM hist_alias WHERE num IN (${q(numbers)}) AND ap = ? AND nat = ?`, ...numbers, ap, nat).toArray().map(r => r.main))];
@@ -147,9 +151,9 @@ async function side(storage, numbers, ap, nat, other, now) {
   for (const { oth, ...r } of rows) {
     // stessa sigla usata su un'altra tratta (si confrontano solo codici di aeroporto noti, non di città come LON)
     if (oth && other && oth !== other && airportByIata(oth) && airportByIata(other)) continue;
-    byDay.set(r.day, r);
+    byDay.set(`${r.day} ${r.sched}`, r);
   }
-  return { iata: ap, since: (await storage.get(`hist:since:${ap}:${nat}`)) || null, flights: [...byDay.values()].sort((a, b) => (a.day < b.day ? -1 : 1)) };
+  return { iata: ap, since: (await storage.get(`hist:since:${ap}:${nat}`)) || null, flights: [...byDay.values()].sort((a, b) => (a.day + a.sched < b.day + b.sched ? -1 : 1)) };
 }
 
 /** Parte eseguita dentro il Durable Object. */

@@ -102,7 +102,8 @@ File [`history.js`](history.js), dati nel Durable Object `snapshots` (SQLite). `
 - Ogni giorno, dalle 10 UTC, la copia dei tabelloni del giorno prima si riduce a una riga per volo con il ritardo finale;
   si tengono 120 giorni e se ne mostrano 90. Al primo avvio recupera i giorni già in copia (al massimo 4).
 - Aeroporti raccolti, anche ad app chiusa: quelli che pubblicano le marche, PSA, BRI, FLR, FCO, CIA e quelli consultati
-  nell'app negli ultimi 60 giorni (cron al minuto :02, fino a 15 per giro, dal meno letto di recente).
+  nell'app negli ultimi 60 giorni (cron al minuto :02, fino a 10 per giro, dal meno letto di recente). Ogni tabellone si legge in un'esecuzione separata
+  (`/board?…&cron=1`): in una sola il piano gratuito si fermava dopo 3 o 4 aeroporti. Verifica: workflow **Check snapshots**.
 - Un volo di cui il tabellone non dice come è andato non viene salvato: non conta come puntuale.
 - Al massimo 50000 righe scritte al giorno (il piano gratuito ne ammette 100000 per account); il resto si riprende il giorno dopo.
 - Test: `node tools/test-history.mjs`.

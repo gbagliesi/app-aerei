@@ -114,10 +114,10 @@ export default {
   // marche (metà per volta, per restare nel limite di richieste di un cron), per incrociarle sugli altri aeroporti
   async scheduled(event, env, ctx) {
     const half = Math.ceil(REG_BOARDS.length / 2);
-    if (event.cron === '32 * * * *') ctx.waitUntil(cronList(env, boardForCron, REG_BOARDS.slice(0, half)));
-    else if (event.cron === '47 * * * *') ctx.waitUntil(cronList(env, boardForCron, REG_BOARDS.slice(half)));
-    else if (new Date(event.scheduledTime).getUTCMinutes() < 10) ctx.waitUntil(cronHistory(env, boardForCron));
-    else ctx.waitUntil(Promise.all([cronSnap(env, boardForCron), kickAdsb(env).catch(() => {})]));
+    if (event.cron === '32 * * * *') ctx.waitUntil(cronList(env, REG_BOARDS.slice(0, half)));
+    else if (event.cron === '47 * * * *') ctx.waitUntil(cronList(env, REG_BOARDS.slice(half)));
+    else if (new Date(event.scheduledTime).getUTCMinutes() < 10) ctx.waitUntil(cronHistory(env));
+    else ctx.waitUntil(Promise.all([cronSnap(env), kickAdsb(env).catch(() => {})]));
   },
 
   async fetch(request, env, ctx) {
@@ -204,6 +204,14 @@ export default {
         const flights = await readBoard(airport, nature, env, log);
         return json({ airport, nature, fetchedAt: new Date().toISOString(), count: flights.length, flights: flights.slice(0, 5), log });
       } catch (e) { return json({ error: String(e.message || e), log }, 502); }
+    }
+    // lettura dei controlli pianificati: salva la copia (senza contare come consultazione) e risponde in breve
+    if (url.searchParams.get('cron')) {
+      try {
+        const flights = await boardForCron(airport, nature, env);
+        await saveSnap(env, airport, nature, flights, true);
+        return json({ airport, nature, count: flights.length });
+      } catch (e) { return json({ error: String(e.message || e) }, 502); }
     }
     const r = await boardCached(airport, nature, env, ctx);
     if (r.error) return json({ error: r.error }, 502);

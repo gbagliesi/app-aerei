@@ -21,6 +21,9 @@ assert.equal(o({ actual: '10:00', status: 'Atterrato' }).approx, 1);            
 const side = (iata, l) => ({ iata, flights: l.map(([day, sched, delay, state = null]) => ({ day, sched, delay, approx: 0, state })) });
 let rows = joinSides({ dep: side('HKG', [['2026-12-20', '23:30', 5]]), arr: side('FCO', [['2026-12-21', '06:00', 9]]) });
 assert.equal(rows.length, 1); assert.equal(rows[0].arr.delay, 9);
+// due voli con la stessa sigla nello stesso giorno (a cavallo della mezzanotte)
+rows = joinSides({ dep: side('TRN', [['2026-12-22', '22:50', 97], ['2026-12-23', '07:55', 0]]), arr: side('BRI', [['2026-12-23', '00:30', 97], ['2026-12-23', '09:40', -7]]) });
+assert.deepEqual(rows.map(r => [r.day, r.dep.delay, r.arr.delay]), [['2026-12-23', 0, -7], ['2026-12-22', 97, 97]]);
 rows = joinSides({ dep: null, arr: side('BRI', [['2026-12-14', '10:00', 0], ['2026-12-15', '10:00', 15], ['2026-12-16', '10:00', 16], ['2026-12-17', '10:00', 200], ['2026-12-18', '10:00', -4], ['2026-12-19', '10:00', null, 'canceled']]) });
 const p = punctuality(rows);
 assert.deepEqual([p.side, p.n, p.enough, p.onTime, p.median, p.over60, p.canceled], ['arr', 5, true, 60, 15, 1, 1]);
